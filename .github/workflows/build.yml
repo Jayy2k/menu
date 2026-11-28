@@ -1,0 +1,39 @@
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y cmake build-essential xxd
+          mkdir -p "$HOME/ps4"
+          URL="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain-linux.tar.gz"
+          if curl -fsSL -o /tmp/oo.tar.gz "$URL"; then
+            tar xzf /tmp/oo.tar.gz -C "$HOME/ps4" --strip-components=1
+          else
+            git clone --depth 1 https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain /tmp/oo-src
+            ( cd /tmp/oo-src && ./build.sh )
+            cp -r /tmp/oo-src/* "$HOME/ps4/"
+          fi
+
+      - name: Build
+        run: make OO_PS4_TOOLCHAIN="$HOME/ps4"
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: build ${{ github.run_number }}
+          files: menu.prx
