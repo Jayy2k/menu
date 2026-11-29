@@ -20,16 +20,26 @@ jobs:
           set -e
           curl -L -o toolchain.tar.gz "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz"
           tar -xzf toolchain.tar.gz
-          # The tarball extracts to OpenOrbis/PS4Toolchain/
-          ls -la OpenOrbis/PS4Toolchain/bin || ls -la
+          echo "=== Toolchain structure ==="
+          find OpenOrbis -maxdepth 3 -type d
+          ls -la OpenOrbis/PS4Toolchain/bin || true
+          ls -la OpenOrbis/PS4Toolchain/bin/linux || true
 
       - name: Build
         run: |
           export OO_PS4_TOOLCHAIN=${{ github.workspace }}/OpenOrbis/PS4Toolchain
-          export PATH=$OO_PS4_TOOLCHAIN/bin:$PATH
+          
+          # Add both possible bin locations to PATH
+          export PATH=$OO_PS4_TOOLCHAIN/bin:$OO_PS4_TOOLCHAIN/bin/linux:$PATH
+          
+          echo "OO_PS4_TOOLCHAIN=$OO_PS4_TOOLCHAIN"
+          which clang || echo "clang not found"
+          which psbc || echo "psbc not found"
+          which create-fself || echo "create-fself not found"
+          
           make OO_PS4_TOOLCHAIN=$OO_PS4_TOOLCHAIN
-          ls -la *.prx || true
-          find . -name "*.prx"
+          
+          find . -name "*.prx" -o -name "*.elf" -o -name "*.oelf"
 
       - name: Upload PRX
         uses: actions/upload-artifact@v4
