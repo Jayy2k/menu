@@ -6,9 +6,6 @@ CC ?= clang
 CXX ?= clang++
 LD ?= ld.lld
 
-PSBC ?= tools/psbc/zig-out/bin/psbc
-GLSLANG ?= glslangValidator
-
 TARGET := menu
 
 PS4_BIN := $(OO_PS4_TOOLCHAIN)/bin/linux
@@ -27,7 +24,6 @@ CFLAGS := \
     -isysroot $(OO_PS4_TOOLCHAIN) \
     -I$(OO_PS4_TOOLCHAIN)/include \
     -Isrc \
-    -Ibuild \
     -O2 \
     -Wall \
     -std=c++17
@@ -37,14 +33,9 @@ LDFLAGS := \
     -pie \
     --script $(LINK_SCRIPT) \
     --eh-frame-hdr \
-    -L$(OO_PS4_TOOLCHAIN)/lib \
-    -L$(OO_PS4_TOOLCHAIN)/lib/c++
+    -L$(OO_PS4_TOOLCHAIN)/lib
 
 LIBS := \
-    -lSceGnm \
-    -lScePad \
-    -lSceVideoOut \
-    -lSceSysmodule \
     -lkernel \
     -lc
 
@@ -55,18 +46,7 @@ all: $(TARGET).prx
 build:
 > mkdir -p build
 
-# GLSL -> SPIR-V -> PS4 shader binary -> C header
-build/vs_sb.h: src/shaders/vs.glsl | build
-> $(GLSLANG) -V --target-env vulkan1.1 -S vert -o build/vs.spv $<
-> $(PSBC) -s vertex build/vs.spv build/vs.sb
-> xxd -i build/vs.sb | sed 's/build_vs_sb/vs_sb/g' > $@
-
-build/ps_sb.h: src/shaders/ps.glsl | build
-> $(GLSLANG) -V --target-env vulkan1.1 -S frag -o build/ps.spv $<
-> $(PSBC) -s fragment build/ps.spv build/ps.sb
-> xxd -i build/ps.sb | sed 's/build_ps_sb/ps_sb/g' > $@
-
-build/%.o: src/%.cpp build/vs_sb.h build/ps_sb.h | build
+build/%.o: src/%.cpp | build
 > $(CXX) $(CFLAGS) -c $< -o $@
 
 $(TARGET).elf: $(OBJS)
