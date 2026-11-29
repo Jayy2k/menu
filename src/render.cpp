@@ -8,17 +8,11 @@
 #define FMT_A8B8G8R8 0x80002200u
 #define TILING_LINEAR 1u
 
-// Sane upper bound for anything PS4 video-out actually produces.
-// Catches a misread SceVideoOutBufferAttribute before it turns into
-// an out-of-bounds write.
-#define MAX_DIM (7680u)
-
 struct FrameBuf {
     uint32_t* base;
     uint32_t  w, h, pitch;   // pitch in pixels
     uint32_t  format;
     uint32_t  tiling;
-    bool      valid;
 };
 
 static FrameBuf  g_bufs[MAX_BUFFERS];
@@ -33,26 +27,12 @@ void Render_RegisterBuffers(int startIndex, int num, void* const* addrs,
     for (int i = 0; i < num; i++) {
         int idx = startIndex + i;
         if (idx < 0 || idx >= MAX_BUFFERS) continue;
-
-        FrameBuf& fb = g_bufs[idx];
-        fb.base   = (uint32_t*)addrs[i];
-        fb.w      = w;
-        fb.h      = h;
-        fb.pitch  = pitch ? pitch : w;
-        fb.format = format;
-        fb.tiling = tiling;
-
-        // Refuse anything that doesn't look like a real linear RGBA
-        // framebuffer. If the attribute struct layout is wrong for
-        // this title/firmware, this is what stops a garbage pitch/width
-        // from turning into an out-of-bounds write later.
-        fb.valid =
-            fb.base != nullptr &&
-            fb.w > 0 && fb.w <= MAX_DIM &&
-            fb.h > 0 && fb.h <= MAX_DIM &&
-            fb.pitch >= fb.w && fb.pitch <= MAX_DIM &&
-            fb.tiling == TILING_LINEAR &&
-            (fb.format == FMT_A8R8G8B8 || fb.format == FMT_A8B8G8R8);
+        g_bufs[idx].base   = (uint32_t*)addrs[i];
+        g_bufs[idx].w      = w;
+        g_bufs[idx].h      = h;
+        g_bufs[idx].pitch  = pitch ? pitch : w;
+        g_bufs[idx].format = format;
+        g_bufs[idx].tiling = tiling;
     }
 }
 
@@ -69,7 +49,9 @@ bool Render_Begin(int videoOutHandle, int bufferIndex)
     if (bufferIndex < 0 || bufferIndex >= MAX_BUFFERS) return false;
 
     FrameBuf* fb = &g_bufs[bufferIndex];
-    if (!fb->valid) return false;
+    if (!fb->base || !fb->w || !fb->h) return false;
+    if (fb->tiling != TILING_LINEAR) return false;   // tiled buffers not supported yet
+    if (fb->format != FMT_A8R8G8B8 && fb->format != FMT_A8B8G8R8) return false;
 
     g_cur = fb;
     return true;
