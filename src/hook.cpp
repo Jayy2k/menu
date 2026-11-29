@@ -19,8 +19,40 @@ static HookRec g_hooks[kMaxHooks];
 int     g_hookErr = 0;
 uint8_t g_hookBytes[8] = {0};
 
+// 4 KB of executable space inside this PRX for trampolines.
+extern "C" __attribute__((naked, noinline, used, aligned(4096)))
+void MenuTrampPool()
+{
+    __asm__ volatile(".fill 4096, 1, 0xCC");
+}
+
+static uint32_t g_poolUsed   = 0;
+static bool     g_poolReady  = false;
+static bool     g_poolFailed = false;
+
 void* Hook_AllocExec(uint32_t size)
 {
+    uint32_t need = (size + 15) & ~15u;
+
+    if (!g_poolFailed) {
+        uint8_t* pool = (uint8_t*)&MenuTrampPool;
+
+        if (!g_poolReady) {
+            if (sceKernelMprotect(pool, 4096,
+                    PROT_READ | PROT_WRITE | PROT_EXEC) == 0)
+                g_poolReady = true;
+            else
+                g_poolFailed = true;
+        }
+
+        if (g_poolReady && g_poolUsed + need <= 4096) {
+            void* r = pool + g_poolUsed;
+            g_poolUsed += need;
+            return r;
+        }
+    }
+
+    // Fallback: flexible memory.
     uint32_t len = (size + 0xFFF) & ~0xFFFu;
     void* addr = nullptr;
 
