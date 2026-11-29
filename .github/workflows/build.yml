@@ -19,14 +19,15 @@ jobs:
           sudo apt-get install -y \
             build-essential \
             clang-18 \
-            lld-18 \
             llvm-18 \
             curl \
-            make
+            make \
+            binutils
 
       - name: Download OpenOrbis Toolchain
         run: |
-          set -e
+          set -euo pipefail
+
           curl -fL \
             -o toolchain.tar.gz \
             "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz"
@@ -34,35 +35,59 @@ jobs:
           mkdir -p OpenOrbis
           tar -xzf toolchain.tar.gz -C OpenOrbis
 
-          LINK=$(find OpenOrbis -name link.x | head -n 1)
+          LINK=$(find OpenOrbis -name link.x -print -quit)
           test -n "$LINK"
+
           TC=$(cd "$(dirname "$LINK")" && pwd)
-          test -x "$TC/bin/linux/create-fself"
+          CREATE_FSELF="$TC/bin/linux/create-fself"
+          test -x "$CREATE_FSELF"
+
+          # Use the linker distributed with the same toolchain as create-fself.
+          LD=$(find -L "$TC" -type f -name 'ld.lld*' -perm /111 -print -quit)
+          if [ -z "$LD" ]; then
+            echo "Could not find an executable ld.lld in $TC"
+            find "$TC" -iname '*lld*' -print
+            exit 1
+          fi
 
           echo "Toolchain root: $TC"
+          echo "Toolchain linker: $LD"
           echo "OO_PS4_TOOLCHAIN=$TC" >> "$GITHUB_ENV"
+          echo "OO_PS4_LD=$LD" >> "$GITHUB_ENV"
 
-      - name: Show toolchain headers
+      - name: Inspect toolchain
         run: |
           echo "=== include/orbis ==="
           ls "$OO_PS4_TOOLCHAIN/include/orbis" || true
+
           echo "=== lib ==="
           ls "$OO_PS4_TOOLCHAIN/lib" | head -80 || true
 
+          echo "=== linker ==="
+          "$OO_PS4_LD" --version
+
       - name: Build menu
         run: |
-          set -e
+          set -euo pipefail
           export PATH="/usr/lib/llvm-18/bin:$PATH"
 
-          make clean || true
+          make clean
 
-          make -k \
+          make \
             OO_PS4_TOOLCHAIN="$OO_PS4_TOOLCHAIN" \
             CC=clang-18 \
             CXX=clang++-18 \
-            LD=ld.lld-18
+            LD="$OO_PS4_LD"
 
-          find . -type f \( -name "*.prx" -o -name "*.elf" -o -name "*.oelf" \)
+          echo "=== ELF header ==="
+          readelf -h menu.elf
+
+          echo "=== ELF program headers ==="
+          readelf -l menu.elf
+
+          echo "=== ELF sections ==="
+          readelf -S menu.elf
+
           test -f menu.prx
 
       - name: Upload PRX
