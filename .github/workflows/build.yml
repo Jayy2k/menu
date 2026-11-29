@@ -71,10 +71,3 @@ jobs:
           name: menu-prx
           path: menu.prx
           if-no-files-found: error
-
-      - name: Upload notification-only PRX
-        uses: actions/upload-artifact@v4
-        with:
-          name: prx-load-test
-          path: prx-load-test.prx
-          if-no-files-found: error
