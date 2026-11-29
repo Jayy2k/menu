@@ -19,8 +19,11 @@ extern uint8_t g_hookBytes[8];
 
 static int (*oSubmitFlip)(int, int, uint32_t, int64_t) = nullptr;
 static int (*oRegisterBuffers)(int, int, void* const*, int, const void*) = nullptr;
-static int (*oPadReadState)(int, void*) = nullptr;
-static int (*oPadRead)(int, void*, int) = nullptr;
+
+// The pad hooks target the real implementation behind the public stubs.
+// Extra argument registers are forwarded unchanged.
+static int (*oPadReadState)(int, void*, uint64_t, uint64_t) = nullptr;
+static int (*oPadRead)(int, void*, uint64_t, uint64_t) = nullptr;
 
 static volatile bool g_started = false;
 static volatile int  g_initState = 0;
@@ -55,12 +58,12 @@ static void Notify(const char* msg)
     __sync_lock_release(&g_notifyLock);
 }
 
-static int hkPadReadState(int handle, void* data)
+static int hkPadReadState(int handle, void* data, uint64_t a3, uint64_t a4)
 {
     if (!oPadReadState)
         return 0;
 
-    int r = oPadReadState(handle, data);
+    int r = oPadReadState(handle, data, a3, a4);
 
     if (g_started && r == 0 && data)
         Pad_Filter(data);
@@ -68,12 +71,12 @@ static int hkPadReadState(int handle, void* data)
     return r;
 }
 
-static int hkPadRead(int handle, void* data, int num)
+static int hkPadRead(int handle, void* data, uint64_t a3, uint64_t a4)
 {
     if (!oPadRead)
         return 0;
 
-    int r = oPadRead(handle, data, num);
+    int r = oPadRead(handle, data, a3, a4);
 
     if (g_started && r > 0 && data)
         Pad_Filter(data);
@@ -172,6 +175,30 @@ static uint64_t Resolve(int mod, const char* name)
     return addr;
 }
 
+// If a function is "xor reg,reg ; jmp rel32" or just "jmp rel32",
+// return the jump destination. Otherwise return addr unchanged.
+static uint64_t FollowStub(uint64_t addr)
+{
+    const uint8_t* p = (const uint8_t*)addr;
+    int off = -1;
+
+    if (p[0] == 0xE9) {
+        off = 0;
+    } else if (p[0] == 0x31 &&
+               (p[1] & 0xC0) == 0xC0 &&
+               ((p[1] >> 3) & 7) == (p[1] & 7) &&
+               p[2] == 0xE9) {
+        off = 2;
+    }
+
+    if (off < 0)
+        return addr;
+
+    int32_t rel;
+    memcpy(&rel, p + off + 1, 4);
+    return addr + off + 5 + (int64_t)rel;
+}
+
 static char* PutStr(char* p, const char* s)
 {
     while (*s) *p++ = *s++;
@@ -195,12 +222,16 @@ static void PutHex(char*& p, uint8_t v)
 }
 
 // Returns 0 on success, otherwise an error code (100 = symbol not found).
-static int Install(int mod, const char* name, void* detour, void** orig, uint8_t* bytesOut)
+static int Install(int mod, const char* name, void* detour, void** orig,
+                   uint8_t* bytesOut, bool follow)
 {
     uint64_t addr = Resolve(mod, name);
 
     if (addr == 0)
         return 100;
+
+    if (follow)
+        addr = FollowStub(addr);
 
     if (!Hook_Install((void*)addr, detour, orig)) {
         if (g_hookErr == 3)
@@ -230,13 +261,13 @@ static int Initialize()
     memset(bytes, 0, sizeof(bytes));
 
     err[0] = Install(voMod, "sceVideoOutSubmitFlip",
-                     (void*)hkSubmitFlip, (void**)&oSubmitFlip, bytes[0]);
+                     (void*)hkSubmitFlip, (void**)&oSubmitFlip, bytes[0], false);
     err[1] = Install(voMod, "sceVideoOutRegisterBuffers",
-                     (void*)hkRegisterBuffers, (void**)&oRegisterBuffers, bytes[1]);
+                     (void*)hkRegisterBuffers, (void**)&oRegisterBuffers, bytes[1], false);
     err[2] = Install(padMod, "scePadReadState",
-                     (void*)hkPadReadState, (void**)&oPadReadState, bytes[2]);
+                     (void*)hkPadReadState, (void**)&oPadReadState, bytes[2], true);
     err[3] = Install(padMod, "scePadRead",
-                     (void*)hkPadRead, (void**)&oPadRead, bytes[3]);
+                     (void*)hkPadRead, (void**)&oPadRead, bytes[3], true);
 
     int failed = 0;
     for (int i = 0; i < 4; i++)
