@@ -1,6 +1,7 @@
 #include "hook.h"
 #include <string.h>
 #include <orbis/libkernel.h>
+#include "sysdefs.h"
 
 static const int kJmpLen   = 14;  // FF 25 00 00 00 00 + 8-byte absolute address
 static const int kMaxHooks = 8;
