@@ -1,71 +1,37 @@
 #include "pad.h"
-#include <string.h>
-#include <orbis/ScePad.h>
-#include <orbis/libkernel.h>
 #include "menu.h"
+#include <string.h>
 
-static ScePthread g_thread;
-static bool g_threadOk = false;
-static volatile bool g_run = false;
-static int g_pad = -1;
+static uint32_t g_prev = 0;
 
-int Pad_Open()
+// ScePadData layout (start of struct):
+//   0: u32 buttons
+//   4: leftStick  x,y
+//   6: rightStick x,y
+//   8: analog L2, R2
+void Pad_Filter(void* padData)
 {
-    scePadInit();
-    ScePadOpenParam param;
-    memset(&param, 0, sizeof(param));
-    for (uint32_t user = 0; user < 4; user++) {
-        int h = scePadOpen(user, SCE_PAD_PORT_TYPE_STANDARD, 0, &param);
-        if (h >= 0) return h;
-    }
-    return scePadOpen(0xFFFFFFFF, SCE_PAD_PORT_TYPE_STANDARD, 0, &param);
-}
+    uint8_t* d = (uint8_t*)padData;
 
-void Pad_Close(int handle) { if (handle >= 0) scePadClose(handle); }
+    uint32_t buttons;
+    memcpy(&buttons, d, 4);
 
-static void* padThread(void*)
-{
-    ScePadData data;
-    memset(&data, 0, sizeof(data));
-    uint32_t prev = 0;
+    uint32_t pressed = buttons & ~g_prev;
+    g_prev = buttons;
 
-    while (g_run) {
-        if (g_pad < 0) g_pad = Pad_Open();
-        if (g_pad >= 0 && scePadReadState(g_pad, &data) == 0 && data.connected) {
-            uint32_t pressed = data.buttons & ~prev;
-            prev = data.buttons;
+    const bool wasOpen = Menu_IsOpen();
+    const uint32_t combo = PAD_BTN_L3 | PAD_BTN_R3;
 
-            const uint32_t combo = SCE_PAD_BUTTON_L3 | SCE_PAD_BUTTON_R3;
-            if ((data.buttons & combo) == combo && (pressed & combo))
-                Menu_Toggle();
-            else if (Menu_IsOpen())
-                Menu_Input(pressed);
-        } else {
-            prev = 0;
-            sceKernelUsleep(250000);
-        }
-        sceKernelUsleep(16000); // ~60 Hz
-    }
-    Pad_Close(g_pad);
-    g_pad = -1;
-    return nullptr;
-}
+    if ((buttons & combo) == combo && (pressed & combo))
+        Menu_Toggle();
+    else if (wasOpen)
+        Menu_Input(pressed);
 
-void Pad_Start()
-{
-    if (g_threadOk) return;
-    g_run = true;
-    if (scePthreadCreate(&g_thread, nullptr, padThread, nullptr, "menu-pad") == 0)
-        g_threadOk = true;
-    else
-        g_run = false;
-}
-
-void Pad_Stop()
-{
-    g_run = false;
-    if (g_threadOk) {
-        scePthreadJoin(g_thread, nullptr);
-        g_threadOk = false;
+    // Hide input from the game while the menu is (or just was) open.
+    if (wasOpen || Menu_IsOpen()) {
+        uint32_t zero = 0;
+        memcpy(d, &zero, 4);
+        d[4] = d[5] = d[6] = d[7] = 0x80;   // sticks centered
+        d[8] = d[9] = 0;                    // triggers released
     }
 }
