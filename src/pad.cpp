@@ -3,6 +3,7 @@
 #include <string.h>
 
 static uint32_t g_prev = 0;
+static bool g_swallow = false;
 
 // ScePadData layout (start of struct):
 //   0: u32 buttons
@@ -27,8 +28,16 @@ void Pad_Filter(void* padData)
     else if (wasOpen)
         Menu_Input(pressed);
 
-    // Hide input from the game while the menu is (or just was) open.
-    if (wasOpen || Menu_IsOpen()) {
+    const bool isOpen = Menu_IsOpen();
+
+    if (wasOpen || isOpen)
+        g_swallow = true;
+
+    // After closing, keep hiding input until every button is released.
+    if (!isOpen && buttons == 0)
+        g_swallow = false;
+
+    if (g_swallow) {
         uint32_t zero = 0;
         memcpy(d, &zero, 4);
         d[4] = d[5] = d[6] = d[7] = 0x80;   // sticks centered
