@@ -9,6 +9,10 @@
 #include "render.h"
 #include "menu.h"
 
+// Accessors added to render.cpp (safe to re-declare if render.h already has them).
+uint32_t Render_Width();
+uint32_t Render_Height();
+
 static int (*oSubmitFlip)(int, int, uint32_t, int64_t) = nullptr;
 static int (*oRegisterBuffers)(int, int, void* const*, int, const void*) = nullptr;
 static int (*oPadReadState)(int, void*) = nullptr;
@@ -135,6 +139,13 @@ static int hkSubmitFlip(
                 buf[n] = '\0';
 
                 Render_Text(20, 20, buf, 0xFF54D65Fu, 2);
+            }
+
+            if (Mods::crosshair) {
+                float cx = Render_Width()  * 0.5f;
+                float cy = Render_Height() * 0.5f;
+                Render_Rect(cx - 8, cy - 1, 16, 2, 0xFF54D65Fu);
+                Render_Rect(cx - 1, cy - 8, 2, 16, 0xFF54D65Fu);
             }
 
             if (Menu_IsOpen())
