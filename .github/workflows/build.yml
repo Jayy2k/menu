@@ -77,7 +77,7 @@ jobs:
 
           make clean || true
 
-          make \
+          make -k \
             OO_PS4_TOOLCHAIN="$OO_PS4_TOOLCHAIN" \
             CC=clang-18 \
             CXX=clang++-18 \
