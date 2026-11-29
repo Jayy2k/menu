@@ -4,14 +4,17 @@ OO_PS4_TOOLCHAIN ?= /opt/ps4
 
 CC ?= clang
 CXX ?= clang++
-LD ?= ld.lld
-
-TARGET := menu
 
 PS4_BIN := $(OO_PS4_TOOLCHAIN)/bin/linux
 CREATE_FSELF := $(PS4_BIN)/create-fself
 LINK_SCRIPT := $(OO_PS4_TOOLCHAIN)/link.x
 CRTLIB := $(OO_PS4_TOOLCHAIN)/lib/crtlib.o
+
+# The workflow passes the linker from the OpenOrbis toolchain.
+# This is also the default for local builds.
+LD := $(PS4_BIN)/ld.lld
+
+TARGET := menu
 
 SRCS := $(wildcard src/*.cpp)
 OBJS := $(patsubst src/%.cpp,build/%.o,$(SRCS))
@@ -54,8 +57,11 @@ $(TARGET).elf: $(OBJS)
 > $(LD) $(LDFLAGS) -o $@ $^ $(LIBS)
 
 $(TARGET).prx: $(TARGET).elf
+> readelf -h $<
+> readelf -l $<
+> readelf -l $< | grep -q 'LOAD'
 > $(CREATE_FSELF) \
->   --in=$(TARGET).elf \
+>   --in=$< \
 >   --out=$(TARGET).oelf \
 >   --lib=$@ \
 >   --paid 0x3800000000000011
