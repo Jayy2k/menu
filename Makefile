@@ -56,8 +56,8 @@ $(TARGET).prx: $(TARGET).elf
 > $(CREATE_FSELF) \
 >   --in=$(TARGET).elf \
 >   --out=$(TARGET).oelf \
->   --obj=$(TARGET).oelf \
->   --lib=$@
+>   --lib=$@ \
+>   --libname=$(TARGET)
 
 clean:
 > rm -rf build $(TARGET).elf $(TARGET).oelf $(TARGET).prx
