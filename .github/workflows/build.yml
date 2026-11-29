@@ -71,7 +71,7 @@ jobs:
         run: |
           set -e
 
-          export OO_PS4_TOOLCHAIN="$GITHUB_WORKSPACE/OpenOrbis/PS4Toolchain"
+          export OO_PS4_TOOLCHAIN="$GITHUB_WORKSPACE/OpenOrbis"
           export PATH="/usr/lib/llvm-18/bin:$PATH"
 
           echo "Toolchain: $OO_PS4_TOOLCHAIN"
