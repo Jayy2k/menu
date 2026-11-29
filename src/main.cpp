@@ -9,15 +9,6 @@
 #include "render.h"
 #include "menu.h"
 
-#ifndef MENU_VERSION_STR
-#define MENU_VERSION_STR "v0.01"
-#endif
-
-// Change this to wherever your release bundle drops the icon relative to
-// the plugin folder. GoldHEN plugin PRXs run with cwd unset, so use an
-// absolute path on the console, not a relative one.
-#define MENU_ICON_PATH "/data/proxy/icon.png"
-
 enum {
     T_FLIP,
     T_REG,
@@ -73,25 +64,10 @@ static void Notify(const char* msg)
 {
     OrbisNotificationRequest req{
         OrbisNotificationRequestType::NotificationRequest,
-        0, 0, 0, 0, -1, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0,
         "", "", ""
     };
     strncpy(req.message, msg, sizeof(req.message) - 1);
-    sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
-}
-
-// Same as Notify() but swaps the system default icon for iconPath.
-// If iconPath doesn't resolve on the console the notification still
-// fires, it just falls back to the default icon silently.
-static void NotifyIcon(const char* msg, const char* iconPath)
-{
-    OrbisNotificationRequest req{
-        OrbisNotificationRequestType::NotificationRequest,
-        0, 0, 0, 1, -1, 0, 0, 0, 0, 0, 0,
-        "", "", ""
-    };
-    strncpy(req.message, msg, sizeof(req.message) - 1);
-    strncpy(req.iconUri, iconPath, sizeof(req.iconUri) - 1);
     sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
 }
 
@@ -102,7 +78,7 @@ static int hkPadReadState(int handle, void* data)
     if (g_started && r == 0 && data) {
         if (!g_padNotified) {
             g_padNotified = true;
-            Notify("proxy-" MENU_VERSION_STR ": pad hook firing");
+            Notify("menu: pad hook firing");
         }
         Pad_Filter(data);
     }
@@ -117,7 +93,7 @@ static int hkPadRead(int handle, void* data, int num)
     if (g_started && r > 0 && data) {
         if (!g_padNotified) {
             g_padNotified = true;
-            Notify("proxy-" MENU_VERSION_STR ": pad hook firing");
+            Notify("menu: pad hook firing");
         }
         Pad_Filter(data);
     }
@@ -294,7 +270,7 @@ static int Initialize()
     );
 
     if (voMod < 0 || padMod < 0) {
-        Notify("proxy-" MENU_VERSION_STR ": module load failed");
+        Notify("menu: module load failed");
         return 1;
     }
 
@@ -335,13 +311,13 @@ static int Initialize()
     if (!flip ||
         !registerBuffers ||
         !(padState || padRead)) {
-        Notify("proxy-" MENU_VERSION_STR ": hook install failed");
+        Notify("menu: hook install failed");
         g_started = false;
         RemoveAll();
         return 1;
     }
 
-    NotifyIcon("proxy-" MENU_VERSION_STR "-loaded", MENU_ICON_PATH);
+    Notify("menu: hooked OK, L3+R3 to open");
     return 0;
 }
 
