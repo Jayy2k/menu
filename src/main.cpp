@@ -1,7 +1,6 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
-#include <time.h>
 #include <orbis/libkernel.h>
 
 #include "hook.h"
@@ -24,9 +23,7 @@ static uint64_t g_last = 0;
 
 static uint64_t NowUs()
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+    return (uint64_t)sceKernelGetProcessTime();   // microseconds
 }
 
 static int hkPadReadState(int handle, void* data)
@@ -61,9 +58,9 @@ static int hkSubmitFlip(int handle, int index, uint32_t flipMode, int64_t flipAr
 {
     if (g_started) {
         uint64_t now = NowUs();
-        if (g_last) {
+        if (g_last && now > g_last) {
             uint64_t dt = now - g_last;
-            if (dt) g_fps = g_fps * 0.9f + (1000000.0f / (float)dt) * 0.1f;
+            g_fps = g_fps * 0.9f + (1000000.0f / (float)dt) * 0.1f;
         }
         g_last = now;
 
@@ -141,8 +138,7 @@ extern "C" __attribute__((visibility("default"))) int module_stop(size_t argc, c
     g_started = false;
     RemoveAll();
 
-    struct timespec ts = { 0, 200000000 };   // let in-flight hook calls finish
-    nanosleep(&ts, nullptr);
+    sceKernelUsleep(200000);   // let in-flight hook calls finish
 
     Menu_Reset();
     Render_Shutdown();
