@@ -42,13 +42,8 @@ jobs:
           CREATE_FSELF="$TC/bin/linux/create-fself"
           test -x "$CREATE_FSELF"
 
-          # Use the linker distributed with the same toolchain as create-fself.
-          LD=$(find -L "$TC" -type f -name 'ld.lld*' -perm /111 -print -quit)
-          if [ -z "$LD" ]; then
-            echo "Could not find an executable ld.lld in $TC"
-            find "$TC" -iname '*lld*' -print
-            exit 1
-          fi
+          LD="/usr/lib/llvm-18/bin/ld.lld"
+          test -x "$LD"
 
           echo "Toolchain root: $TC"
           echo "Toolchain linker: $LD"
