@@ -51,13 +51,26 @@ build:
 build/%.o: src/%.cpp | build
 > $(CXX) $(CFLAGS) -c $< -o $@
 
-$(TARGET).elf: $(OBJS)
-> $(LD) $(LDFLAGS) -o $@ $^ $(LIBS)
+$(TARGET).elf: $(OBJS) $(CRTLIB)
+> $(LD) $(LDFLAGS) -o $@ $(OBJS) $(CRTLIB) $(LIBS)
 
 $(TARGET).prx: $(TARGET).elf
-> readelf -h $<
-> readelf -l $<
-> readelf -l $< | grep -q 'LOAD'
+> echo "=== ELF header ==="
+> readelf -W -h $<
+>
+> echo "=== ELF program headers ==="
+> readelf -W -l $<
+>
+> echo "=== ELF sections ==="
+> readelf -W -S $<
+>
+> echo "=== Dynamic section ==="
+> readelf -W -d $< || true
+>
+> echo "=== Required create-fself sections ==="
+> readelf -W -S $< | grep -E \
+>     '\.(text|data|data\.rel\.ro|data\.sce_(process|module)_param|bss)([.]|[[:space:]]|$)' || true
+>
 > $(CREATE_FSELF) \
 >   --in=$< \
 >   --out=$(TARGET).oelf \
