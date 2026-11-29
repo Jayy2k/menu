@@ -1,6 +1,8 @@
 .RECIPEPREFIX = >
  
 OO_PS4_TOOLCHAIN ?= /opt/ps4
+
+VERSION := v0.01
  
 ifeq ($(origin CXX),default)
 CXX := clang++
@@ -15,7 +17,7 @@ ifeq ($(origin LD),default)
 LD := ld.lld
 endif
  
-TARGET := menu
+TARGET := proxy-$(VERSION)-loaded
  
 SRCS := $(wildcard src/*.cpp)
 OBJS := $(patsubst src/%.cpp,build/%.o,$(SRCS))
@@ -31,7 +33,8 @@ CFLAGS := \
     -Isrc \
     -O2 \
     -Wall \
-    -std=c++17
+    -std=c++17 \
+    -DMENU_VERSION_STR=\"$(VERSION)\"
  
 LDFLAGS := \
     -m elf_x86_64 \
@@ -45,7 +48,7 @@ LIBS := \
     -lc
  
 .PHONY: all clean smoke check
- 
+
 all: $(TARGET).prx
 
 smoke: prx-load-test.prx
@@ -75,7 +78,7 @@ prx-load-test.prx: prx-load-test.elf
 
 build:
 > mkdir -p build
- 
+
 build/%.o: src/%.cpp | build
 > $(CXX) $(CFLAGS) -MMD -MP -c $< -o $@
 
