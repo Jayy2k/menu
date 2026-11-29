@@ -1,126 +1,197 @@
-#include "render.h"
-#include "font.h"
+#include "hook.h"
 #include <string.h>
+#include <orbis/libkernel.h>
+#include "sysdefs.h"
 
-#define MAX_BUFFERS (16)
+static const int kJmpLen   = 14;
+static const int kMaxHooks = 8;
 
-#define FMT_A8R8G8B8 0x80000000u
-#define FMT_A8B8G8R8 0x80002200u
-#define TILING_LINEAR 1u
-
-struct FrameBuf {
-    uint32_t* base;
-    uint32_t  w, h, pitch;   // pitch in pixels
-    uint32_t  format;
-    uint32_t  tiling;
+struct HookRec {
+    void*   target;
+    uint8_t orig[32];
+    int     len;
 };
+static HookRec g_hooks[kMaxHooks];
 
-static FrameBuf  g_bufs[MAX_BUFFERS];
-static FrameBuf* g_cur = nullptr;
-
-bool Render_Init() { return true; }
-
-void Render_RegisterBuffers(int startIndex, int num, void* const* addrs,
-                            uint32_t w, uint32_t h, uint32_t pitch,
-                            uint32_t format, uint32_t tiling)
+void* Hook_AllocExec(uint32_t size)
 {
-    for (int i = 0; i < num; i++) {
-        int idx = startIndex + i;
-        if (idx < 0 || idx >= MAX_BUFFERS) continue;
-        g_bufs[idx].base   = (uint32_t*)addrs[i];
-        g_bufs[idx].w      = w;
-        g_bufs[idx].h      = h;
-        g_bufs[idx].pitch  = pitch ? pitch : w;
-        g_bufs[idx].format = format;
-        g_bufs[idx].tiling = tiling;
+    uint32_t len = (size + 0xFFF) & ~0xFFFu;
+    void* addr = nullptr;
+
+    if (sceKernelMapNamedFlexibleMemory(&addr, len,
+            PROT_READ | PROT_WRITE | PROT_EXEC, 0, "menu-tramp") != 0) {
+        addr = nullptr;
+        if (sceKernelMapNamedFlexibleMemory(&addr, len,
+                PROT_READ | PROT_WRITE | PROT_EXEC,
+                MAP_ANONYMOUS | MAP_PRIVATE, "menu-tramp") != 0)
+            return nullptr;
     }
+
+    memset(addr, 0xCC, len);
+    return addr;
 }
 
-void Render_Shutdown()
+static int ModRMLen(const uint8_t* p)
 {
-    g_cur = nullptr;
-    memset(g_bufs, 0, sizeof(g_bufs));
+    uint8_t modrm = p[0];
+    uint8_t mod = modrm >> 6;
+    uint8_t rm  = modrm & 7;
+    if (mod == 3) return 1;
+
+    int len = 1;
+    if (rm == 4) {
+        uint8_t sib = p[1];
+        len++;
+        if (mod == 0 && (sib & 7) == 5) len += 4;
+    } else if (mod == 0 && rm == 5) {
+        return 0;
+    }
+    if (mod == 1) len += 1;
+    else if (mod == 2) len += 4;
+    return len;
 }
 
-bool Render_Begin(int videoOutHandle, int bufferIndex)
+static int InsnLen(const uint8_t* p)
 {
-    (void)videoOutHandle;
-    g_cur = nullptr;
-    if (bufferIndex < 0 || bufferIndex >= MAX_BUFFERS) return false;
+    int i = 0;
+    bool opsize = false;
+    bool rexw = false;
 
-    FrameBuf* fb = &g_bufs[bufferIndex];
-    if (!fb->base || !fb->w || !fb->h) return false;
-    if (fb->tiling != TILING_LINEAR) return false;   // tiled buffers not supported yet
-    if (fb->format != FMT_A8R8G8B8 && fb->format != FMT_A8B8G8R8) return false;
+    while (p[i] == 0x66 || p[i] == 0xF2 || p[i] == 0xF3) {
+        if (p[i] == 0x66) opsize = true;
+        i++;
+    }
+    if ((p[i] & 0xF0) == 0x40) {
+        rexw = (p[i] & 8) != 0;
+        i++;
+    }
 
-    g_cur = fb;
+    uint8_t op = p[i++];
+    int m;
+
+    if (op >= 0x50 && op <= 0x5F) return i;
+    if (op == 0x90) return i;
+    if (op == 0x6A) return i + 1;
+    if (op == 0x68) return i + 4;
+    if (op >= 0xB8 && op <= 0xBF)
+        return i + (rexw ? 8 : (opsize ? 2 : 4));
+
+    switch (op) {
+    case 0x01: case 0x03: case 0x09: case 0x0B:
+    case 0x21: case 0x23: case 0x29: case 0x2B:
+    case 0x31: case 0x33: case 0x39: case 0x3B:
+    case 0x84: case 0x85: case 0x88: case 0x89:
+    case 0x8A: case 0x8B: case 0x8D:
+        m = ModRMLen(p + i);
+        return m ? i + m : 0;
+    case 0x83:
+        m = ModRMLen(p + i);
+        return m ? i + m + 1 : 0;
+    case 0x81:
+    case 0xC7:
+        m = ModRMLen(p + i);
+        return m ? i + m + (opsize ? 2 : 4) : 0;
+    case 0x0F:
+        op = p[i++];
+        if (op == 0x1F || op == 0xB6 || op == 0xB7 || op == 0xBE || op == 0xBF) {
+            m = ModRMLen(p + i);
+            return m ? i + m : 0;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+static void WriteAbsJmp(uint8_t* dst, const void* addr)
+{
+    dst[0] = 0xFF;
+    dst[1] = 0x25;
+    dst[2] = dst[3] = dst[4] = dst[5] = 0;
+    uint64_t a = (uint64_t)addr;
+    memcpy(dst + 6, &a, 8);
+}
+
+bool Hook_Install(void* target, void* detour, void** original)
+{
+    if (!target || !detour || !original) return false;
+
+    for (int i = 0; i < kMaxHooks; i++)
+        if (g_hooks[i].target == target) return false;
+
+    uint8_t* t = (uint8_t*)target;
+    uint8_t saved[32];
+    memcpy(saved, t, sizeof(saved));
+
+    int n = 0;
+    while (n < kJmpLen) {
+        int l = InsnLen(saved + n);
+        if (!l) return false;
+        n += l;
+    }
+
+    int slot = -1;
+    for (int i = 0; i < kMaxHooks; i++)
+        if (!g_hooks[i].target) { slot = i; break; }
+    if (slot < 0) return false;
+
+    uint8_t* tramp = (uint8_t*)Hook_AllocExec(64);
+    if (!tramp) return false;
+
+    memcpy(tramp, saved, n);
+    WriteAbsJmp(tramp + n, t + n);
+
+    uint8_t patch[32];
+    memset(patch, 0x90, sizeof(patch));
+    WriteAbsJmp(patch, detour);
+
+    uintptr_t start = (uintptr_t)t & ~(uintptr_t)0xFFF;
+    uintptr_t end   = ((uintptr_t)t + n + 0xFFF) & ~(uintptr_t)0xFFF;
+    size_t span = end - start;
+
+    // Publish the trampoline BEFORE the target is patched.
+    *original = tramp;
+    __sync_synchronize();
+
+    if (sceKernelMprotect((void*)start, span, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        *original = nullptr;
+        return false;
+    }
+
+    // Tail first, then the 2-byte opcode last.
+    memcpy(t + 2, patch + 2, n - 2);
+    __sync_synchronize();
+
+    uint16_t head;
+    memcpy(&head, patch, 2);
+    *(volatile uint16_t*)t = head;
+    __sync_synchronize();
+
+    sceKernelMprotect((void*)start, span, PROT_READ | PROT_EXEC);
+
+    g_hooks[slot].target = target;
+    memcpy(g_hooks[slot].orig, saved, n);
+    g_hooks[slot].len = n;
+
     return true;
 }
 
-void Render_End() { g_cur = nullptr; }
-
-// Colors in this project are 0xAABBGGRR. Swap R and B for A8R8G8B8 buffers.
-static inline uint32_t SwapRB(uint32_t c)
+void Hook_Remove(void* target)
 {
-    return (c & 0xFF00FF00u) | ((c & 0xFFu) << 16) | ((c >> 16) & 0xFFu);
-}
+    if (!target) return;
+    for (int i = 0; i < kMaxHooks; i++) {
+        if (g_hooks[i].target != target) continue;
 
-static inline uint32_t Blend(uint32_t dst, uint32_t src, uint32_t a)
-{
-    uint32_t ia = 255 - a;
-    uint32_t r = ((src & 0xFF) * a + (dst & 0xFF) * ia) / 255;
-    uint32_t g = (((src >> 8) & 0xFF) * a + ((dst >> 8) & 0xFF) * ia) / 255;
-    uint32_t b = (((src >> 16) & 0xFF) * a + ((dst >> 16) & 0xFF) * ia) / 255;
-    return 0xFF000000u | (b << 16) | (g << 8) | r;
-}
+        uint8_t* t = (uint8_t*)target;
+        int n = g_hooks[i].len;
+        uintptr_t start = (uintptr_t)t & ~(uintptr_t)0xFFF;
+        uintptr_t end   = ((uintptr_t)t + n + 0xFFF) & ~(uintptr_t)0xFFF;
+        size_t span = end - start;
 
-void Render_Rect(float fx, float fy, float fw, float fh, uint32_t abgr)
-{
-    if (!g_cur) return;
-
-    int x0 = (int)fx, y0 = (int)fy;
-    int x1 = (int)(fx + fw + 0.5f), y1 = (int)(fy + fh + 0.5f);
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > (int)g_cur->w) x1 = (int)g_cur->w;
-    if (y1 > (int)g_cur->h) y1 = (int)g_cur->h;
-    if (x0 >= x1 || y0 >= y1) return;
-
-    uint32_t a = abgr >> 24;
-    if (!a) return;
-
-    const bool swap = (g_cur->format != FMT_A8B8G8R8);
-
-    for (int y = y0; y < y1; y++) {
-        uint32_t* row = g_cur->base + (size_t)y * g_cur->pitch;
-        for (int x = x0; x < x1; x++) {
-            if (a == 255) {
-                row[x] = swap ? SwapRB(abgr) : abgr;
-            } else {
-                uint32_t d = row[x];
-                if (swap) d = SwapRB(d);
-                uint32_t o = Blend(d, abgr, a);
-                row[x] = swap ? SwapRB(o) : o;
-            }
+        if (sceKernelMprotect((void*)start, span, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) {
+            memcpy(t, g_hooks[i].orig, n);
+            sceKernelMprotect((void*)start, span, PROT_READ | PROT_EXEC);
         }
+        g_hooks[i].target = nullptr;
+        return;
     }
-}
-
-void Render_Text(float x, float y, const char* s, uint32_t c, float px)
-{
-    for (; *s; s++) {
-        const uint8_t* g = Font_Glyph(*s);
-        if (g) {
-            for (int row = 0; row < 7; row++)
-                for (int col = 0; col < 5; col++)
-                    if (g[row] & (1 << (4 - col)))
-                        Render_Rect(x + col * px, y + row * px, px, px, c);
-        }
-        x += 6 * px;
-    }
-}
-
-float Render_TextWidth(const char* s, float px)
-{
-    return strlen(s) * 6 * px;
 }
