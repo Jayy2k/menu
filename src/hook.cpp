@@ -3,7 +3,7 @@
 #include <orbis/libkernel.h>
 #include "sysdefs.h"
 
-static const int kJmpLen   = 14;  // FF 25 00 00 00 00 + 8-byte absolute address
+static const int kJmpLen   = 14;
 static const int kMaxHooks = 8;
 
 struct HookRec {
@@ -17,17 +17,19 @@ void* Hook_AllocExec(uint32_t size)
 {
     uint32_t len = (size + 0xFFF) & ~0xFFFu;
     void* addr = nullptr;
+
     if (sceKernelMapNamedFlexibleMemory(&addr, len,
-            PROT_READ | PROT_WRITE | PROT_EXEC,
-            MAP_ANONYMOUS | MAP_PRIVATE, "menu-tramp") != 0)
-        return nullptr;
+            PROT_READ | PROT_WRITE | PROT_EXEC, 0, "menu-tramp") != 0) {
+        addr = nullptr;
+        if (sceKernelMapNamedFlexibleMemory(&addr, len,
+                PROT_READ | PROT_WRITE | PROT_EXEC,
+                MAP_ANONYMOUS | MAP_PRIVATE, "menu-tramp") != 0)
+            return nullptr;
+    }
+
     memset(addr, 0xCC, len);
     return addr;
 }
-
-// ---- minimal x86-64 length decoder (common prologue instructions only) ----
-// Returns 0 for anything unknown or position-dependent (relative branches,
-// RIP-relative operands, ret, syscall). The caller then refuses to hook.
 
 static int ModRMLen(const uint8_t* p)
 {
@@ -37,12 +39,12 @@ static int ModRMLen(const uint8_t* p)
     if (mod == 3) return 1;
 
     int len = 1;
-    if (rm == 4) {                                   // SIB byte follows
+    if (rm == 4) {
         uint8_t sib = p[1];
         len++;
-        if (mod == 0 && (sib & 7) == 5) len += 4;    // disp32, no base
+        if (mod == 0 && (sib & 7) == 5) len += 4;
     } else if (mod == 0 && rm == 5) {
-        return 0;                                    // RIP-relative: can't relocate
+        return 0;
     }
     if (mod == 1) len += 1;
     else if (mod == 2) len += 4;
@@ -67,11 +69,11 @@ static int InsnLen(const uint8_t* p)
     uint8_t op = p[i++];
     int m;
 
-    if (op >= 0x50 && op <= 0x5F) return i;          // push/pop r64
-    if (op == 0x90) return i;                        // nop
-    if (op == 0x6A) return i + 1;                    // push imm8
-    if (op == 0x68) return i + 4;                    // push imm32
-    if (op >= 0xB8 && op <= 0xBF)                    // mov r, imm
+    if (op >= 0x50 && op <= 0x5F) return i;
+    if (op == 0x90) return i;
+    if (op == 0x6A) return i + 1;
+    if (op == 0x68) return i + 4;
+    if (op >= 0xB8 && op <= 0xBF)
         return i + (rexw ? 8 : (opsize ? 2 : 4));
 
     switch (op) {
@@ -82,11 +84,11 @@ static int InsnLen(const uint8_t* p)
     case 0x8A: case 0x8B: case 0x8D:
         m = ModRMLen(p + i);
         return m ? i + m : 0;
-    case 0x83:                                       // group1 r/m, imm8
+    case 0x83:
         m = ModRMLen(p + i);
         return m ? i + m + 1 : 0;
-    case 0x81:                                       // group1 r/m, imm32
-    case 0xC7:                                       // mov r/m, imm32
+    case 0x81:
+    case 0xC7:
         m = ModRMLen(p + i);
         return m ? i + m + (opsize ? 2 : 4) : 0;
     case 0x0F:
@@ -104,7 +106,7 @@ static void WriteAbsJmp(uint8_t* dst, const void* addr)
 {
     dst[0] = 0xFF;
     dst[1] = 0x25;
-    dst[2] = dst[3] = dst[4] = dst[5] = 0;           // disp32 = 0 -> address follows
+    dst[2] = dst[3] = dst[4] = dst[5] = 0;
     uint64_t a = (uint64_t)addr;
     memcpy(dst + 6, &a, 8);
 }
@@ -113,11 +115,13 @@ bool Hook_Install(void* target, void* detour, void** original)
 {
     if (!target || !detour || !original) return false;
 
+    for (int i = 0; i < kMaxHooks; i++)
+        if (g_hooks[i].target == target) return false;
+
     uint8_t* t = (uint8_t*)target;
     uint8_t saved[32];
     memcpy(saved, t, sizeof(saved));
 
-    // Displace whole instructions only, covering at least kJmpLen bytes.
     int n = 0;
     while (n < kJmpLen) {
         int l = InsnLen(saved + n);
@@ -144,16 +148,30 @@ bool Hook_Install(void* target, void* detour, void** original)
     uintptr_t end   = ((uintptr_t)t + n + 0xFFF) & ~(uintptr_t)0xFFF;
     size_t span = end - start;
 
-    if (sceKernelMprotect((void*)start, span, PROT_READ | PROT_WRITE | PROT_EXEC) != 0)
+    // Publish the trampoline BEFORE the target is patched.
+    *original = tramp;
+    __sync_synchronize();
+
+    if (sceKernelMprotect((void*)start, span, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        *original = nullptr;
         return false;
-    memcpy(t, patch, n);
+    }
+
+    // Tail first, then the 2-byte opcode last.
+    memcpy(t + 2, patch + 2, n - 2);
+    __sync_synchronize();
+
+    uint16_t head;
+    memcpy(&head, patch, 2);
+    *(volatile uint16_t*)t = head;
+    __sync_synchronize();
+
     sceKernelMprotect((void*)start, span, PROT_READ | PROT_EXEC);
 
     g_hooks[slot].target = target;
     memcpy(g_hooks[slot].orig, saved, n);
     g_hooks[slot].len = n;
 
-    *original = tramp;
     return true;
 }
 
@@ -173,7 +191,7 @@ void Hook_Remove(void* target)
             memcpy(t, g_hooks[i].orig, n);
             sceKernelMprotect((void*)start, span, PROT_READ | PROT_EXEC);
         }
-        g_hooks[i].target = nullptr;   // trampoline is left mapped on purpose
+        g_hooks[i].target = nullptr;
         return;
     }
 }
