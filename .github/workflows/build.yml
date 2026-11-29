@@ -13,27 +13,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Toolchain
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential xxd clang lld
+
+      - name: Download OpenOrbis Toolchain
         run: |
           set -e
-          sudo apt-get update
-          sudo apt-get install -y cmake build-essential xxd
-          mkdir -p "$HOME/ps4"
-          URL="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain-linux.tar.gz"
-          if curl -fsSL -o /tmp/oo.tar.gz "$URL"; then
-            tar xzf /tmp/oo.tar.gz -C "$HOME/ps4" --strip-components=1
-          else
-            git clone --depth 1 https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain /tmp/oo-src
-            ( cd /tmp/oo-src && ./build.sh )
-            cp -r /tmp/oo-src/* "$HOME/ps4/"
-          fi
+          curl -L -o toolchain.tar.gz https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz
+          mkdir -p $HOME/ps4
+          tar xzf toolchain.tar.gz -C $HOME/ps4 --strip-components=1
+          ls -la $HOME/ps4/bin
 
       - name: Build
-        run: make OO_PS4_TOOLCHAIN="$HOME/ps4"
+        run: |
+          export OO_PS4_TOOLCHAIN=$HOME/ps4
+          export PATH=$OO_PS4_TOOLCHAIN/bin:$PATH
+          make OO_PS4_TOOLCHAIN=$OO_PS4_TOOLCHAIN
+          ls -la *.prx || ls -la
 
-      - name: Publish
-        uses: softprops/action-gh-release@v2
+      - name: Upload PRX
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: build-${{ github.run_number }}
-          name: build ${{ github.run_number }}
-          files: menu.prx
+          name: menu-prx
+          path: |
+            menu.prx
+            *.prx
+          if-no-files-found: error
