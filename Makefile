@@ -1,3 +1,4 @@
+.RECIPEPREFIX = >
 
 OO_PS4_TOOLCHAIN ?= /opt/ps4
 
@@ -26,6 +27,7 @@ CFLAGS := \
     -isysroot $(OO_PS4_TOOLCHAIN) \
     -I$(OO_PS4_TOOLCHAIN)/include \
     -Isrc \
+    -Ibuild \
     -O2 \
     -Wall \
     -std=c++17
@@ -51,34 +53,31 @@ LIBS := \
 all: $(TARGET).prx
 
 build:
-	mkdir -p build
+> mkdir -p build
 
-# Compile GLSL vertex shader into SPIR-V,
-# then convert SPIR-V into a PS4 shader binary.
+# GLSL -> SPIR-V -> PS4 shader binary -> C header
 build/vs_sb.h: src/shaders/vs.glsl | build
-	$(GLSLANG) -V --target-env vulkan1.1 -S vert -o build/vs.spv $<
-	$(PSBC) -s vertex build/vs.spv build/vs.sb
-	xxd -i build/vs.sb | sed 's/build_vs_sb/vs_sb/g' > $@
+> $(GLSLANG) -V --target-env vulkan1.1 -S vert -o build/vs.spv $<
+> $(PSBC) -s vertex build/vs.spv build/vs.sb
+> xxd -i build/vs.sb | sed 's/build_vs_sb/vs_sb/g' > $@
 
-# Compile GLSL fragment shader into SPIR-V,
-# then convert SPIR-V into a PS4 shader binary.
 build/ps_sb.h: src/shaders/ps.glsl | build
-	$(GLSLANG) -V --target-env vulkan1.1 -S frag -o build/ps.spv $<
-	$(PSBC) -s fragment build/ps.spv build/ps.sb
-	xxd -i build/ps.sb | sed 's/build_ps_sb/ps_sb/g' > $@
+> $(GLSLANG) -V --target-env vulkan1.1 -S frag -o build/ps.spv $<
+> $(PSBC) -s fragment build/ps.spv build/ps.sb
+> xxd -i build/ps.sb | sed 's/build_ps_sb/ps_sb/g' > $@
 
 build/%.o: src/%.cpp build/vs_sb.h build/ps_sb.h | build
-	$(CC) $(CFLAGS) -c $< -o $@
+> $(CXX) $(CFLAGS) -c $< -o $@
 
 $(TARGET).elf: $(OBJS)
-	$(LD) $(LDFLAGS) -o $@ $^ $(LIBS)
+> $(LD) $(LDFLAGS) -o $@ $^ $(LIBS)
 
 $(TARGET).prx: $(TARGET).elf
-	$(CREATE_FSELF) \
-		--in=$(TARGET).elf \
-		--out=$(TARGET).oelf \
-		--obj=$(TARGET).oelf \
-		--lib=$@
+> $(CREATE_FSELF) \
+>   --in=$(TARGET).elf \
+>   --out=$(TARGET).oelf \
+>   --obj=$(TARGET).oelf \
+>   --lib=$@
 
 clean:
-	rm -rf build $(TARGET).elf $(TARGET).oelf $(TARGET).prx
+> rm -rf build $(TARGET).elf $(TARGET).oelf $(TARGET).prx
