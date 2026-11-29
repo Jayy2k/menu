@@ -2,11 +2,7 @@
 #include <stdint.h>
 
 namespace Mods {
-    extern volatile bool health;
-    extern volatile bool ammo;
-    extern volatile bool money;
-    extern volatile bool speed;
-    extern volatile bool noclip;
+    extern volatile bool crosshair;
     extern volatile bool debug;
 }
 
