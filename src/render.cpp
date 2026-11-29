@@ -4,6 +4,7 @@
 #include <orbis/SceGnm.h>
 #include <orbis/SceVideoOut.h>
 #include <orbis/libkernel.h>
+#include "sysdefs.h"
 
 #include "vs_sb.h"   // generated from shaders/vs.glsl
 #include "ps_sb.h"   // generated from shaders/ps.glsl
