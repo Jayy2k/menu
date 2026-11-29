@@ -10,9 +10,7 @@ CREATE_FSELF := $(PS4_BIN)/create-fself
 LINK_SCRIPT := $(OO_PS4_TOOLCHAIN)/link.x
 CRTLIB := $(OO_PS4_TOOLCHAIN)/lib/crtlib.o
 
-# The workflow passes the linker from the OpenOrbis toolchain.
-# This is also the default for local builds.
-LD := $(PS4_BIN)/ld.lld
+LD ?= $(PS4_BIN)/ld.lld
 
 TARGET := menu
 
