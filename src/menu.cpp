@@ -1,7 +1,7 @@
 #include "menu.h"
 #include "render.h"
+#include "pad.h"
 #include <string.h>
-#include <orbis/ScePad.h>
 
 #define COL_BG      0xE0101014u
 #define COL_BORDER  0xFF39C0FFu
@@ -54,16 +54,16 @@ void Menu_Reset()  { g_open = false; g_sel = 0; }
 void Menu_Input(uint32_t p)
 {
     int sel = g_sel;
-    if (p & SCE_PAD_BUTTON_UP)   sel = (sel + kCount - 1) % kCount;
-    if (p & SCE_PAD_BUTTON_DOWN) sel = (sel + 1) % kCount;
+    if (p & PAD_BTN_UP)   sel = (sel + kCount - 1) % kCount;
+    if (p & PAD_BTN_DOWN) sel = (sel + 1) % kCount;
     g_sel = sel;
 
-    if (p & SCE_PAD_BUTTON_CROSS) {
+    if (p & PAD_BTN_CROSS) {
         Item& it = g_items[sel];
         if (it.flag) *it.flag = !*it.flag;
         else if (it.action) it.action();
     }
-    if (p & (SCE_PAD_BUTTON_CIRCLE | SCE_PAD_BUTTON_OPTIONS))
+    if (p & (PAD_BTN_CIRCLE | PAD_BTN_OPTIONS))
         g_open = false;
 }
 
