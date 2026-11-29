@@ -3,7 +3,8 @@
 
 bool  Render_Init();
 void  Render_RegisterBuffers(int startIndex, int num, void* const* addrs,
-                             uint32_t w, uint32_t h, uint32_t pitch);
+                             uint32_t w, uint32_t h, uint32_t pitch,
+                             uint32_t format, uint32_t tiling);
 bool  Render_Begin(int videoOutHandle, int bufferIndex);
 void  Render_Rect(float x, float y, float w, float h, uint32_t abgr);
 void  Render_Text(float x, float y, const char* s, uint32_t abgr, float px);
