@@ -13,12 +13,6 @@ jobs:
       - name: Checkout menu repository
         uses: actions/checkout@v4
 
-      - name: Checkout PS4 shader compiler
-        uses: actions/checkout@v4
-        with:
-          repository: lateleite/psbc
-          path: tools/psbc
-
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -27,21 +21,8 @@ jobs:
             clang-18 \
             lld-18 \
             llvm-18 \
-            glslang-tools \
-            xxd \
             curl \
             make
-
-      - name: Install Zig
-        uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.0-dev.1640+2597da025
-
-      - name: Build PS4 shader compiler
-        working-directory: tools/psbc
-        run: |
-          zig build --release=fast
-          test -x zig-out/bin/psbc
 
       - name: Download OpenOrbis Toolchain
         run: |
@@ -53,9 +34,6 @@ jobs:
           mkdir -p OpenOrbis
           tar -xzf toolchain.tar.gz -C OpenOrbis
 
-          echo "=== OpenOrbis directory ==="
-          ls -la OpenOrbis
-
           LINK=$(find OpenOrbis -name link.x | head -n 1)
           test -n "$LINK"
           TC=$(cd "$(dirname "$LINK")" && pwd)
@@ -64,16 +42,17 @@ jobs:
           echo "Toolchain root: $TC"
           echo "OO_PS4_TOOLCHAIN=$TC" >> "$GITHUB_ENV"
 
+      - name: Show toolchain headers
+        run: |
+          echo "=== include/orbis ==="
+          ls "$OO_PS4_TOOLCHAIN/include/orbis" || true
+          echo "=== lib ==="
+          ls "$OO_PS4_TOOLCHAIN/lib" | head -80 || true
+
       - name: Build menu
         run: |
           set -e
           export PATH="/usr/lib/llvm-18/bin:$PATH"
-
-          echo "Toolchain: $OO_PS4_TOOLCHAIN"
-          clang-18 --version
-          ld.lld-18 --version
-          glslangValidator --version
-          zig version
 
           make clean || true
 
@@ -81,8 +60,7 @@ jobs:
             OO_PS4_TOOLCHAIN="$OO_PS4_TOOLCHAIN" \
             CC=clang-18 \
             CXX=clang++-18 \
-            LD=ld.lld-18 \
-            PSBC="$GITHUB_WORKSPACE/tools/psbc/zig-out/bin/psbc"
+            LD=ld.lld-18
 
           find . -type f \( -name "*.prx" -o -name "*.elf" -o -name "*.oelf" \)
           test -f menu.prx
