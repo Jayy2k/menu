@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+
 #include <orbis/libkernel.h>
 
 #include "hook.h"
@@ -8,14 +9,46 @@
 #include "render.h"
 #include "menu.h"
 
-enum { T_FLIP, T_REG, T_PADSTATE, T_PADREAD, T_COUNT };
+enum {
+    T_FLIP,
+    T_REG,
+    T_PADSTATE,
+    T_PADREAD,
+    T_COUNT
+};
 
-static int (*oSubmitFlip)(int, int, uint32_t, int64_t) = nullptr;
-static int (*oRegisterBuffers)(int, int, void* const*, int, const void*) = nullptr;
-static int (*oPadReadState)(int, void*) = nullptr;
-static int (*oPadRead)(int, void*, int) = nullptr;
+static int (*oSubmitFlip)(
+    int,
+    int,
+    uint32_t,
+    int64_t
+) = nullptr;
 
-static void* g_targets[T_COUNT] = { nullptr, nullptr, nullptr, nullptr };
+static int (*oRegisterBuffers)(
+    int,
+    int,
+    void* const*,
+    int,
+    const void*
+) = nullptr;
+
+static int (*oPadReadState)(
+    int,
+    void*
+) = nullptr;
+
+static int (*oPadRead)(
+    int,
+    void*,
+    int
+) = nullptr;
+
+static void* g_targets[T_COUNT] = {
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr
+};
 
 static volatile bool g_started = false;
 static float g_fps = 0.0f;
@@ -46,13 +79,21 @@ static int hkPadRead(int handle, void* data, int num)
     return r;
 }
 
-static int hkRegisterBuffers(int handle,
-                             int startIndex,
-                             void* const* addresses,
-                             int num,
-                             const void* attr)
+static int hkRegisterBuffers(
+    int handle,
+    int startIndex,
+    void* const* addresses,
+    int num,
+    const void* attr
+)
 {
-    int r = oRegisterBuffers(handle, startIndex, addresses, num, attr);
+    int r = oRegisterBuffers(
+        handle,
+        startIndex,
+        addresses,
+        num,
+        attr
+    );
 
     if (r >= 0 && g_started && addresses && attr) {
         // SceVideoOutBufferAttribute begins with six 32-bit fields:
@@ -75,18 +116,22 @@ static int hkRegisterBuffers(int handle,
     return r;
 }
 
-static int hkSubmitFlip(int handle,
-                        int index,
-                        uint32_t flipMode,
-                        int64_t flipArg)
+static int hkSubmitFlip(
+    int handle,
+    int index,
+    uint32_t flipMode,
+    int64_t flipArg
+)
 {
     if (g_started) {
         uint64_t now = NowUs();
 
-        if (g_last && now > g_last) {
+        if (g_last != 0 && now > g_last) {
             uint64_t dt = now - g_last;
-            g_fps = g_fps * 0.9f +
-                    (1000000.0f / (float)dt) * 0.1f;
+
+            g_fps =
+                g_fps * 0.9f +
+                (1000000.0f / (float)dt) * 0.1f;
         }
 
         g_last = now;
@@ -113,9 +158,15 @@ static int hkSubmitFlip(int handle,
                     buf[n++] = '0' + (f / 10) % 10;
 
                 buf[n++] = '0' + f % 10;
-                buf[n] = 0;
+                buf[n] = '\0';
 
-                Render_Text(20, 20, buf, 0xFF54D65Fu, 2);
+                Render_Text(
+                    20,
+                    20,
+                    buf,
+                    0xFF54D65Fu,
+                    2
+                );
             }
 
             if (Menu_IsOpen())
@@ -125,10 +176,18 @@ static int hkSubmitFlip(int handle,
         }
     }
 
-    return oSubmitFlip(handle, index, flipMode, flipArg);
+    return oSubmitFlip(
+        handle,
+        index,
+        flipMode,
+        flipArg
+    );
 }
 
-static uint64_t Resolve(int mod, const char* name)
+static uint64_t Resolve(
+    int mod,
+    const char* name
+)
 {
     uint64_t addr = 0;
 
@@ -138,15 +197,17 @@ static uint64_t Resolve(int mod, const char* name)
     return addr;
 }
 
-static bool Install(int mod,
-                    const char* name,
-                    void* detour,
-                    void** orig,
-                    int slot)
+static bool Install(
+    int mod,
+    const char* name,
+    void* detour,
+    void** orig,
+    int slot
+)
 {
     uint64_t addr = Resolve(mod, name);
 
-    if (!addr)
+    if (addr == 0)
         return false;
 
     if (!Hook_Install((void*)addr, detour, orig))
@@ -159,7 +220,7 @@ static bool Install(int mod,
 static void RemoveAll()
 {
     for (int i = 0; i < T_COUNT; i++) {
-        if (g_targets[i])
+        if (g_targets[i] != nullptr)
             Hook_Remove(g_targets[i]);
 
         g_targets[i] = nullptr;
@@ -199,7 +260,7 @@ static int Initialize()
         T_FLIP
     );
 
-    Install(
+    bool registerBuffers = Install(
         voMod,
         "sceVideoOutRegisterBuffers",
         (void*)hkRegisterBuffers,
@@ -207,7 +268,7 @@ static int Initialize()
         T_REG
     );
 
-    bool ps = Install(
+    bool padState = Install(
         padMod,
         "scePadReadState",
         (void*)hkPadReadState,
@@ -215,7 +276,7 @@ static int Initialize()
         T_PADSTATE
     );
 
-    bool pr = Install(
+    bool padRead = Install(
         padMod,
         "scePadRead",
         (void*)hkPadRead,
@@ -223,7 +284,9 @@ static int Initialize()
         T_PADREAD
     );
 
-    if (!flip || !(ps || pr)) {
+    if (!flip ||
+        !registerBuffers ||
+        !(padState || padRead)) {
         g_started = false;
         RemoveAll();
         return 1;
@@ -237,10 +300,23 @@ static int Shutdown()
     g_started = false;
     RemoveAll();
 
-    // Let in-flight hook calls finish.
+    // Let active hook calls finish before tearing down resources.
     sceKernelUsleep(200000);
 
     Menu_Reset();
     Render_Shutdown();
+
     return 0;
+}
+
+__attribute__((constructor))
+static void InitializeMenuAtLoad()
+{
+    (void)Initialize();
+}
+
+__attribute__((destructor))
+static void ShutdownMenuAtUnload()
+{
+    (void)Shutdown();
 }
