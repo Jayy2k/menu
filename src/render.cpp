@@ -1,89 +1,109 @@
 #include "render.h"
 #include "font.h"
 #include <string.h>
-#include <orbis/SceGnm.h>
-#include <orbis/SceVideoOut.h>
-#include <orbis/libkernel.h>
-#include "sysdefs.h"
 
-#include "vs_sb.h"   // generated from shaders/vs.glsl
-#include "ps_sb.h"   // generated from shaders/ps.glsl
-
-struct Vertex { float x, y; uint32_t color; };
-struct FrameBuf { void* addr; uint32_t w, h, pitch; };
-
-#define CMD_DWORDS  (0x8000)
-#define VTX_COUNT   (0x8000)
 #define MAX_BUFFERS (16)
 
-static void*     g_cmdMem = nullptr;
-static Vertex*   g_vtxMem = nullptr;
-static uint32_t* g_cmd = nullptr;
-static uint32_t  g_vtxUsed = 0;
-static uint32_t  g_w = 1920, g_h = 1080;
-static uint64_t  g_vtxAddr = 0;
-static bool      g_ready = false;
+#define FMT_A8R8G8B8 0x80000000u
+#define FMT_A8B8G8R8 0x80002200u
+#define TILING_LINEAR 1u
+
+struct FrameBuf {
+    uint32_t* base;
+    uint32_t  w, h, pitch;   // pitch in pixels
+    uint32_t  format;
+    uint32_t  tiling;
+};
+
 static FrameBuf  g_bufs[MAX_BUFFERS];
+static FrameBuf* g_cur = nullptr;
 
-bool Render_Init()
-{
-    if (g_cmdMem && g_vtxMem) return true;
-
-    if (!g_cmdMem) {
-        void* p = nullptr;
-        if (sceKernelMapNamedFlexibleMemory(&p, CMD_DWORDS * 4,
-                PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, "menu-cmd") != 0)
-            return false;
-        g_cmdMem = p;
-    }
-    if (!g_vtxMem) {
-        void* p = nullptr;
-        if (sceKernelMapNamedFlexibleMemory(&p, VTX_COUNT * sizeof(Vertex),
-                PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, "menu-vtx") != 0)
-            return false;
-        g_vtxMem = (Vertex*)p;
-    }
-    g_vtxAddr = (uint64_t)g_vtxMem;
-    return true;
-}
+bool Render_Init() { return true; }
 
 void Render_RegisterBuffers(int startIndex, int num, void* const* addrs,
-                            uint32_t w, uint32_t h, uint32_t pitch)
+                            uint32_t w, uint32_t h, uint32_t pitch,
+                            uint32_t format, uint32_t tiling)
 {
     for (int i = 0; i < num; i++) {
         int idx = startIndex + i;
         if (idx < 0 || idx >= MAX_BUFFERS) continue;
-        g_bufs[idx].addr  = addrs[i];
-        g_bufs[idx].w     = w;
-        g_bufs[idx].h     = h;
-        g_bufs[idx].pitch = pitch;
+        g_bufs[idx].base   = (uint32_t*)addrs[i];
+        g_bufs[idx].w      = w;
+        g_bufs[idx].h      = h;
+        g_bufs[idx].pitch  = pitch ? pitch : w;
+        g_bufs[idx].format = format;
+        g_bufs[idx].tiling = tiling;
     }
 }
 
 void Render_Shutdown()
 {
-    g_ready = false;
-    if (g_cmdMem) sceKernelMunmap(g_cmdMem, CMD_DWORDS * 4);
-    if (g_vtxMem) sceKernelMunmap(g_vtxMem, VTX_COUNT * sizeof(Vertex));
-    g_cmdMem = nullptr;
-    g_vtxMem = nullptr;
-    g_vtxUsed = 0;
+    g_cur = nullptr;
     memset(g_bufs, 0, sizeof(g_bufs));
 }
 
-static inline void Push(float x, float y, uint32_t c)
+bool Render_Begin(int videoOutHandle, int bufferIndex)
 {
-    if (g_vtxUsed >= VTX_COUNT) return;
-    g_vtxMem[g_vtxUsed].x = (x / (float)g_w) * 2.0f - 1.0f;
-    g_vtxMem[g_vtxUsed].y = 1.0f - (y / (float)g_h) * 2.0f;
-    g_vtxMem[g_vtxUsed].color = c;
-    g_vtxUsed++;
+    (void)videoOutHandle;
+    g_cur = nullptr;
+    if (bufferIndex < 0 || bufferIndex >= MAX_BUFFERS) return false;
+
+    FrameBuf* fb = &g_bufs[bufferIndex];
+    if (!fb->base || !fb->w || !fb->h) return false;
+    if (fb->tiling != TILING_LINEAR) return false;   // tiled buffers not supported yet
+    if (fb->format != FMT_A8R8G8B8 && fb->format != FMT_A8B8G8R8) return false;
+
+    g_cur = fb;
+    return true;
 }
 
-void Render_Rect(float x, float y, float w, float h, uint32_t c)
+void Render_End() { g_cur = nullptr; }
+
+// Colors in this project are 0xAABBGGRR. Swap R and B for A8R8G8B8 buffers.
+static inline uint32_t SwapRB(uint32_t c)
 {
-    Push(x, y, c); Push(x + w, y, c); Push(x, y + h, c);
-    Push(x + w, y, c); Push(x + w, y + h, c); Push(x, y + h, c);
+    return (c & 0xFF00FF00u) | ((c & 0xFFu) << 16) | ((c >> 16) & 0xFFu);
+}
+
+static inline uint32_t Blend(uint32_t dst, uint32_t src, uint32_t a)
+{
+    uint32_t ia = 255 - a;
+    uint32_t r = ((src & 0xFF) * a + (dst & 0xFF) * ia) / 255;
+    uint32_t g = (((src >> 8) & 0xFF) * a + ((dst >> 8) & 0xFF) * ia) / 255;
+    uint32_t b = (((src >> 16) & 0xFF) * a + ((dst >> 16) & 0xFF) * ia) / 255;
+    return 0xFF000000u | (b << 16) | (g << 8) | r;
+}
+
+void Render_Rect(float fx, float fy, float fw, float fh, uint32_t abgr)
+{
+    if (!g_cur) return;
+
+    int x0 = (int)fx, y0 = (int)fy;
+    int x1 = (int)(fx + fw + 0.5f), y1 = (int)(fy + fh + 0.5f);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > (int)g_cur->w) x1 = (int)g_cur->w;
+    if (y1 > (int)g_cur->h) y1 = (int)g_cur->h;
+    if (x0 >= x1 || y0 >= y1) return;
+
+    uint32_t a = abgr >> 24;
+    if (!a) return;
+
+    const bool swap = (g_cur->format != FMT_A8B8G8R8);
+
+    for (int y = y0; y < y1; y++) {
+        uint32_t* row = g_cur->base + (size_t)y * g_cur->pitch;
+        for (int x = x0; x < x1; x++) {
+            if (a == 255) {
+                row[x] = swap ? SwapRB(abgr) : abgr;
+            } else {
+                uint32_t d = row[x];
+                if (swap) d = SwapRB(d);
+                uint32_t o = Blend(d, abgr, a);
+                row[x] = swap ? SwapRB(o) : o;
+            }
+        }
+    }
 }
 
 void Render_Text(float x, float y, const char* s, uint32_t c, float px)
@@ -103,61 +123,4 @@ void Render_Text(float x, float y, const char* s, uint32_t c, float px)
 float Render_TextWidth(const char* s, float px)
 {
     return strlen(s) * 6 * px;
-}
-
-bool Render_Begin(int videoOutHandle, int bufferIndex)
-{
-    (void)videoOutHandle;
-    g_ready = false;
-
-    if (!g_cmdMem || !g_vtxMem) return false;
-    if (bufferIndex < 0 || bufferIndex >= MAX_BUFFERS) return false;
-
-    const FrameBuf& fb = g_bufs[bufferIndex];
-    if (!fb.addr || !fb.w || !fb.h) return false;   // buffer never seen: draw nothing
-
-    g_w = fb.w;
-    g_h = fb.h;
-    g_vtxUsed = 0;
-
-    GnmRenderTarget rt;
-    memset(&rt, 0, sizeof(rt));
-    rt.baseAddress = fb.addr;
-    rt.width = g_w; rt.height = g_h;
-    rt.pitch = fb.pitch ? fb.pitch : g_w;
-    rt.numSamples = 1;
-    rt.format = GNM_FMT_R8G8B8A8_SRGB;
-    rt.tileMode = GNM_TM_LINEAR;
-
-    g_cmd = (uint32_t*)g_cmdMem;
-    uint32_t* c = g_cmd;
-    c = sceGnmDrawInitDefaultHardwareState(c, CMD_DWORDS * 4);
-    c = sceGnmSetRenderTarget(c, 0, &rt);
-    c = sceGnmSetViewport(c, 0, 0, (float)g_w, (float)g_h, 0.0f, 1.0f);
-    c = sceGnmSetScissor(c, 0, 0, 0, g_w, g_h);
-    c = sceGnmSetVsShader(c, (const void*)vs_sb, 0);
-    c = sceGnmSetPsShader(c, (const void*)ps_sb);
-    c = sceGnmSetPrimitiveType(c, GNM_PRIM_TRIANGLELIST);
-    c = sceGnmSetVtxBuffer(c, (uint32_t)(g_vtxAddr >> 2));
-    c = sceGnmSetVtxAttrib(c, 0, GNM_FORMAT_F32_2, 0, 0, GNM_VTX_FETCH_PER_VERTEX);
-    c = sceGnmSetVtxAttrib(c, 1, GNM_FORMAT_U8_4, 8, 1, GNM_VTX_FETCH_PER_VERTEX);
-    g_cmd = c;
-
-    g_ready = true;
-    return true;
-}
-
-void Render_End()
-{
-    if (!g_ready) return;
-    g_ready = false;
-
-    if (g_vtxUsed) {
-        uint32_t* c = g_cmd;
-        c = sceGnmDrawIndexAuto(c, g_vtxUsed, 0);
-        g_cmd = c;
-    }
-    uint32_t size = (uint32_t)((uint8_t*)g_cmd - (uint8_t*)g_cmdMem);
-    void* dcb = g_cmdMem;
-    sceGnmSubmitCommandBuffers(1, &dcb, &size);
 }
