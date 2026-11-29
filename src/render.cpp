@@ -20,6 +20,9 @@ static FrameBuf* g_cur = nullptr;
 
 bool Render_Init() { return true; }
 
+uint32_t Render_Width()  { return g_cur ? g_cur->w : 0; }
+uint32_t Render_Height() { return g_cur ? g_cur->h : 0; }
+
 void Render_RegisterBuffers(int startIndex, int num, void* const* addrs,
                             uint32_t w, uint32_t h, uint32_t pitch,
                             uint32_t format, uint32_t tiling)
