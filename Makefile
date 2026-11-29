@@ -11,6 +11,7 @@ TARGET := menu
 PS4_BIN := $(OO_PS4_TOOLCHAIN)/bin/linux
 CREATE_FSELF := $(PS4_BIN)/create-fself
 LINK_SCRIPT := $(OO_PS4_TOOLCHAIN)/link.x
+CRTLIB := $(OO_PS4_TOOLCHAIN)/lib/crtlib.o
 
 SRCS := $(wildcard src/*.cpp)
 OBJS := $(patsubst src/%.cpp,build/%.o,$(SRCS))
@@ -50,14 +51,14 @@ build/%.o: src/%.cpp | build
 > $(CXX) $(CFLAGS) -c $< -o $@
 
 $(TARGET).elf: $(OBJS)
-> $(LD) $(LDFLAGS) -o $@ $^ $(LIBS)
+> $(LD) $(LDFLAGS) -o $@ $^ $(LIBS) $(CRTLIB)
 
 $(TARGET).prx: $(TARGET).elf
 > $(CREATE_FSELF) \
 >   --in=$(TARGET).elf \
 >   --out=$(TARGET).oelf \
 >   --lib=$@ \
->   --libname=$(TARGET)
+>   --paid 0x3800000000000011
 
 clean:
 > rm -rf build $(TARGET).elf $(TARGET).oelf $(TARGET).prx
