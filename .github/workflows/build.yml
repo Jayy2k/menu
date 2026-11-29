@@ -1,5 +1,8 @@
 name: build
 
+permissions:
+  contents: read
+
 on:
   push:
   pull_request:
@@ -19,10 +22,11 @@ jobs:
           sudo apt-get install -y \
             build-essential \
             clang-18 \
-            llvm-18 \
+            lld-18 \
             curl \
             make \
-            binutils
+            binutils \
+            python3
 
       - name: Download OpenOrbis Toolchain
         run: |
@@ -31,6 +35,8 @@ jobs:
           curl -fL \
             -o toolchain.tar.gz \
             "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz"
+
+          echo '3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  toolchain.tar.gz' | sha256sum -c -
 
           mkdir -p OpenOrbis
           tar -xzf toolchain.tar.gz -C OpenOrbis
@@ -50,44 +56,25 @@ jobs:
           echo "OO_PS4_TOOLCHAIN=$TC" >> "$GITHUB_ENV"
           echo "OO_PS4_LD=$LD" >> "$GITHUB_ENV"
 
-      - name: Inspect toolchain
-        run: |
-          echo "=== include/orbis ==="
-          ls "$OO_PS4_TOOLCHAIN/include/orbis" || true
-
-          echo "=== lib ==="
-          ls "$OO_PS4_TOOLCHAIN/lib" | head -80 || true
-
-          echo "=== linker ==="
-          "$OO_PS4_LD" --version
-
-      - name: Build menu
+      - name: Build and verify PRXs
         run: |
           set -euo pipefail
-          export PATH="/usr/lib/llvm-18/bin:$PATH"
 
-          make clean
-
-          make \
+          make check \
             OO_PS4_TOOLCHAIN="$OO_PS4_TOOLCHAIN" \
-            CC=clang-18 \
             CXX=clang++-18 \
             LD="$OO_PS4_LD"
 
-          echo "=== ELF header ==="
-          readelf -h menu.elf
-
-          echo "=== ELF program headers ==="
-          readelf -l menu.elf
-
-          echo "=== ELF sections ==="
-          readelf -S menu.elf
-
-          test -f menu.prx
-
-      - name: Upload PRX
+      - name: Upload menu PRX
         uses: actions/upload-artifact@v4
         with:
           name: menu-prx
           path: menu.prx
+          if-no-files-found: error
+
+      - name: Upload notification-only PRX
+        uses: actions/upload-artifact@v4
+        with:
+          name: prx-load-test
+          path: prx-load-test.prx
           if-no-files-found: error
