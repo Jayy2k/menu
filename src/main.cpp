@@ -51,6 +51,7 @@ static void* g_targets[T_COUNT] = {
 };
 
 static volatile bool g_started = false;
+static volatile bool g_padNotified = false;
 static float g_fps = 0.0f;
 static uint64_t g_last = 0;
 
@@ -59,12 +60,28 @@ static uint64_t NowUs()
     return (uint64_t)sceKernelGetProcessTime();
 }
 
+static void Notify(const char* msg)
+{
+    OrbisNotificationRequest req{
+        OrbisNotificationRequestType::NotificationRequest,
+        0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0,
+        "", "", ""
+    };
+    strncpy(req.message, msg, sizeof(req.message) - 1);
+    sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+}
+
 static int hkPadReadState(int handle, void* data)
 {
     int r = oPadReadState(handle, data);
 
-    if (g_started && r == 0 && data)
+    if (g_started && r == 0 && data) {
+        if (!g_padNotified) {
+            g_padNotified = true;
+            Notify("menu: pad hook firing");
+        }
         Pad_Filter(data);
+    }
 
     return r;
 }
@@ -73,8 +90,13 @@ static int hkPadRead(int handle, void* data, int num)
 {
     int r = oPadRead(handle, data, num);
 
-    if (g_started && r > 0 && data)
+    if (g_started && r > 0 && data) {
+        if (!g_padNotified) {
+            g_padNotified = true;
+            Notify("menu: pad hook firing");
+        }
         Pad_Filter(data);
+    }
 
     return r;
 }
@@ -247,8 +269,10 @@ static int Initialize()
         nullptr
     );
 
-    if (voMod < 0 || padMod < 0)
+    if (voMod < 0 || padMod < 0) {
+        Notify("menu: module load failed");
         return 1;
+    }
 
     g_started = true;
 
@@ -287,11 +311,13 @@ static int Initialize()
     if (!flip ||
         !registerBuffers ||
         !(padState || padRead)) {
+        Notify("menu: hook install failed");
         g_started = false;
         RemoveAll();
         return 1;
     }
 
+    Notify("menu: hooked OK, L3+R3 to open");
     return 0;
 }
 
