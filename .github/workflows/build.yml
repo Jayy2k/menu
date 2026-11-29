@@ -44,6 +44,7 @@ jobs:
           zig build --release=fast
           test -x zig-out/bin/psbc
 
+      
       - name: Download OpenOrbis Toolchain
         run: |
           set -e
@@ -55,7 +56,14 @@ jobs:
           mkdir -p OpenOrbis
           tar -xzf toolchain.tar.gz -C OpenOrbis
 
-          echo "=== Checking OpenOrbis files ==="
+          echo "=== OpenOrbis directory ==="
+          ls -la OpenOrbis
+          echo "=== Checking required files ==="
+
+          test -f OpenOrbis/link.x
+          test -x OpenOrbis/bin/linux/create-fself
+
+          echo "OpenOrbis Toolchain verified successfully."
           test -f OpenOrbis/PS4Toolchain/link.x
           test -x OpenOrbis/PS4Toolchain/bin/linux/create-fself
 
