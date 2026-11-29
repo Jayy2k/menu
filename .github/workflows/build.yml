@@ -1,51 +1,98 @@
+
 name: build
 
 on:
   push:
+  pull_request:
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout menu repository
+        uses: actions/checkout@v4
+
+      - name: Checkout PS4 shader compiler
+        uses: actions/checkout@v4
+        with:
+          repository: lateleite/psbc
+          path: tools/psbc
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential xxd clang lld
+          sudo apt-get install -y \
+            build-essential \
+            clang-18 \
+            lld-18 \
+            llvm-18 \
+            glslang-tools \
+            xxd \
+            curl \
+            make
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0-dev.1387+01b60634c
+
+      - name: Build PS4 shader compiler
+        working-directory: tools/psbc
+        run: |
+          zig build --release=fast
+          test -x zig-out/bin/psbc
 
       - name: Download OpenOrbis Toolchain
         run: |
           set -e
-          curl -L -o toolchain.tar.gz "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz"
-          tar -xzf toolchain.tar.gz
-          echo "=== Toolchain structure ==="
-          find OpenOrbis -maxdepth 3 -type d
-          ls -la OpenOrbis/PS4Toolchain/bin || true
-          ls -la OpenOrbis/PS4Toolchain/bin/linux || true
 
-      - name: Build
+          curl -fL \
+            -o toolchain.tar.gz \
+            "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz"
+
+          mkdir -p OpenOrbis
+          tar -xzf toolchain.tar.gz -C OpenOrbis
+
+          echo "=== Checking OpenOrbis files ==="
+          test -f OpenOrbis/PS4Toolchain/link.x
+          test -x OpenOrbis/PS4Toolchain/bin/linux/create-fself
+
+      - name: Build menu
         run: |
-          export OO_PS4_TOOLCHAIN=${{ github.workspace }}/OpenOrbis/PS4Toolchain
-          
-          # Add both possible bin locations to PATH
-          export PATH=$OO_PS4_TOOLCHAIN/bin:$OO_PS4_TOOLCHAIN/bin/linux:$PATH
-          
-          echo "OO_PS4_TOOLCHAIN=$OO_PS4_TOOLCHAIN"
-          which clang || echo "clang not found"
-          which psbc || echo "psbc not found"
-          which create-fself || echo "create-fself not found"
-          
-          make OO_PS4_TOOLCHAIN=$OO_PS4_TOOLCHAIN
-          
-          find . -name "*.prx" -o -name "*.elf" -o -name "*.oelf"
+          set -e
+
+          export OO_PS4_TOOLCHAIN="$GITHUB_WORKSPACE/OpenOrbis/PS4Toolchain"
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+
+          echo "Toolchain: $OO_PS4_TOOLCHAIN"
+          clang-18 --version
+          ld.lld-18 --version
+          glslangValidator --version
+          zig version
+
+          make clean || true
+
+          make \
+            OO_PS4_TOOLCHAIN="$OO_PS4_TOOLCHAIN" \
+            CC=clang-18 \
+            CXX=clang++-18 \
+            LD=ld.lld-18 \
+            PSBC="$GITHUB_WORKSPACE/tools/psbc/zig-out/bin/psbc"
+
+          echo "=== Build outputs ==="
+          find . -type f \( \
+            -name "*.prx" -o \
+            -name "*.elf" -o \
+            -name "*.oelf" \
+          \)
+
+          test -f menu.prx
 
       - name: Upload PRX
         uses: actions/upload-artifact@v4
         with:
           name: menu-prx
-          path: |
-            menu.prx
-            **/*.prx
-          if-no-files-found: warn
+          path: menu.prx
+          if-no-files-found: error
