@@ -309,14 +309,12 @@ static int Shutdown()
     return 0;
 }
 
-__attribute__((constructor))
-static void InitializeMenuAtLoad()
+extern "C" int MenuStart(size_t, const void*, void*)
 {
-    (void)Initialize();
+    return Initialize();
 }
 
-__attribute__((destructor))
-static void ShutdownMenuAtUnload()
+extern "C" int MenuStop(size_t, const void*, void*)
 {
-    (void)Shutdown();
+    return Shutdown();
 }
