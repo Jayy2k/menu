@@ -9,9 +9,13 @@
 #include "render.h"
 #include "menu.h"
 
-// Accessors added to render.cpp (safe to re-declare if render.h already has them).
+// Accessors defined in render.cpp (safe to re-declare if render.h already has them).
 uint32_t Render_Width();
 uint32_t Render_Height();
+
+// Diagnostics defined in hook.cpp.
+extern int     g_hookErr;
+extern uint8_t g_hookBytes[8];
 
 static int (*oSubmitFlip)(int, int, uint32_t, int64_t) = nullptr;
 static int (*oRegisterBuffers)(int, int, void* const*, int, const void*) = nullptr;
@@ -168,14 +172,43 @@ static uint64_t Resolve(int mod, const char* name)
     return addr;
 }
 
-static bool Install(int mod, const char* name, void* detour, void** orig)
+static char* PutStr(char* p, const char* s)
+{
+    while (*s) *p++ = *s++;
+    return p;
+}
+
+static char* PutInt(char* p, int v)
+{
+    if (v >= 100) *p++ = '0' + (v / 100) % 10;
+    if (v >= 10)  *p++ = '0' + (v / 10) % 10;
+    *p++ = '0' + v % 10;
+    return p;
+}
+
+static void PutHex(char*& p, uint8_t v)
+{
+    const char* h = "0123456789ABCDEF";
+    *p++ = h[v >> 4];
+    *p++ = h[v & 15];
+    *p++ = ' ';
+}
+
+// Returns 0 on success, otherwise an error code (100 = symbol not found).
+static int Install(int mod, const char* name, void* detour, void** orig, uint8_t* bytesOut)
 {
     uint64_t addr = Resolve(mod, name);
 
     if (addr == 0)
-        return false;
+        return 100;
 
-    return Hook_Install((void*)addr, detour, orig);
+    if (!Hook_Install((void*)addr, detour, orig)) {
+        if (g_hookErr == 3)
+            memcpy(bytesOut, g_hookBytes, 8);
+        return g_hookErr ? g_hookErr : 99;
+    }
+
+    return 0;
 }
 
 static int Initialize()
@@ -191,26 +224,57 @@ static int Initialize()
         return 1;
     }
 
-    bool flip = Install(voMod, "sceVideoOutSubmitFlip",
-                        (void*)hkSubmitFlip, (void**)&oSubmitFlip);
+    static const char* tags[4] = { "FLIP", "REG", "PADSTATE", "PADREAD" };
+    int err[4];
+    uint8_t bytes[4][8];
+    memset(bytes, 0, sizeof(bytes));
 
-    bool reg = Install(voMod, "sceVideoOutRegisterBuffers",
-                       (void*)hkRegisterBuffers, (void**)&oRegisterBuffers);
+    err[0] = Install(voMod, "sceVideoOutSubmitFlip",
+                     (void*)hkSubmitFlip, (void**)&oSubmitFlip, bytes[0]);
+    err[1] = Install(voMod, "sceVideoOutRegisterBuffers",
+                     (void*)hkRegisterBuffers, (void**)&oRegisterBuffers, bytes[1]);
+    err[2] = Install(padMod, "scePadReadState",
+                     (void*)hkPadReadState, (void**)&oPadReadState, bytes[2]);
+    err[3] = Install(padMod, "scePadRead",
+                     (void*)hkPadRead, (void**)&oPadRead, bytes[3]);
 
-    bool padState = Install(padMod, "scePadReadState",
-                            (void*)hkPadReadState, (void**)&oPadReadState);
+    int failed = 0;
+    for (int i = 0; i < 4; i++)
+        if (err[i]) failed++;
 
-    bool padRead = Install(padMod, "scePadRead",
-                           (void*)hkPadRead, (void**)&oPadRead);
+    // The menu needs FLIP, REG, and at least one of the two pad hooks.
+    bool critical = err[0] || err[1] || (err[2] && err[3]);
 
-    if (!flip || !reg || !(padState || padRead)) {
-        // Hooks that did install stay as pass-through because g_started is false.
-        Notify("menu: hook install failed");
-        return 1;
+    char buf[256];
+    char* p = buf;
+
+    if (failed == 0) {
+        p = PutStr(p, "menu: 4/4 hooks OK, L3+R3 to open");
+    } else {
+        p = PutStr(p, "menu: ");
+        p = PutInt(p, failed);
+        p = PutStr(p, failed == 1 ? " hook failed: " : " hooks failed: ");
+
+        for (int i = 0; i < 4; i++) {
+            if (!err[i]) continue;
+            p = PutStr(p, tags[i]);
+            p = PutStr(p, " E");
+            p = PutInt(p, err[i]);
+            *p++ = ' ';
+            if (err[i] == 3)
+                for (int b = 0; b < 8; b++)
+                    PutHex(p, bytes[i][b]);
+        }
+
+        p = PutStr(p, critical ? "- menu OFF" : "- menu ON");
     }
+    *p = '\0';
+    Notify(buf);
+
+    if (critical)
+        return 1;
 
     g_started = true;
-    Notify("menu: hooked OK, L3+R3 to open");
     return 0;
 }
 
