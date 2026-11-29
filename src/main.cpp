@@ -50,7 +50,7 @@ static void* g_targets[T_COUNT] = {
     nullptr
 };
 
-static volatile bool g_started = false;
+static volatile bool g_started = true;
 static volatile bool g_padNotified = false;
 static float g_fps = 0.0f;
 static uint64_t g_last = 0;
