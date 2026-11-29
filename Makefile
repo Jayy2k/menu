@@ -51,7 +51,7 @@ build/%.o: src/%.cpp | build
 > $(CXX) $(CFLAGS) -c $< -o $@
 
 $(TARGET).elf: $(OBJS)
-> $(LD) $(LDFLAGS) -o $@ $^ $(LIBS) $(CRTLIB)
+> $(LD) $(LDFLAGS) -o $@ $^ $(LIBS)
 
 $(TARGET).prx: $(TARGET).elf
 > $(CREATE_FSELF) \
