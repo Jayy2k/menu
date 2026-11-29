@@ -1,22 +1,24 @@
 #include "pad.h"
+#include <string.h>
 #include <orbis/ScePad.h>
 #include <orbis/libkernel.h>
 #include "menu.h"
 
 static ScePthread g_thread;
+static bool g_threadOk = false;
 static volatile bool g_run = false;
 static int g_pad = -1;
 
 int Pad_Open()
 {
     scePadInit();
-    ScePadOpenParam param = {0};
+    ScePadOpenParam param;
+    memset(&param, 0, sizeof(param));
     for (uint32_t user = 0; user < 4; user++) {
         int h = scePadOpen(user, SCE_PAD_PORT_TYPE_STANDARD, 0, &param);
         if (h >= 0) return h;
     }
-    int h = scePadOpen(0xFFFFFFFF, SCE_PAD_PORT_TYPE_STANDARD, 0, &param);
-    return h;
+    return scePadOpen(0xFFFFFFFF, SCE_PAD_PORT_TYPE_STANDARD, 0, &param);
 }
 
 void Pad_Close(int handle) { if (handle >= 0) scePadClose(handle); }
@@ -24,7 +26,9 @@ void Pad_Close(int handle) { if (handle >= 0) scePadClose(handle); }
 static void* padThread(void*)
 {
     ScePadData data;
+    memset(&data, 0, sizeof(data));
     uint32_t prev = 0;
+
     while (g_run) {
         if (g_pad < 0) g_pad = Pad_Open();
         if (g_pad >= 0 && scePadReadState(g_pad, &data) == 0 && data.connected) {
@@ -49,12 +53,19 @@ static void* padThread(void*)
 
 void Pad_Start()
 {
+    if (g_threadOk) return;
     g_run = true;
-    scePthreadCreate(&g_thread, nullptr, padThread, nullptr, "menu-pad");
+    if (scePthreadCreate(&g_thread, nullptr, padThread, nullptr, "menu-pad") == 0)
+        g_threadOk = true;
+    else
+        g_run = false;
 }
 
 void Pad_Stop()
 {
     g_run = false;
-    scePthreadJoin(g_thread, nullptr);
+    if (g_threadOk) {
+        scePthreadJoin(g_thread, nullptr);
+        g_threadOk = false;
+    }
 }
