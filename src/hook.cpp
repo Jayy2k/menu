@@ -13,6 +13,12 @@ struct HookRec {
 };
 static HookRec g_hooks[kMaxHooks];
 
+// Diagnostics: last failure code and the target's first bytes.
+// 1 bad args, 2 already hooked, 3 unsupported prologue, 4 no free slot,
+// 5 no executable memory, 6 cannot make library code writable.
+int     g_hookErr = 0;
+uint8_t g_hookBytes[8] = {0};
+
 void* Hook_AllocExec(uint32_t size)
 {
     uint32_t len = (size + 0xFFF) & ~0xFFFu;
@@ -113,29 +119,32 @@ static void WriteAbsJmp(uint8_t* dst, const void* addr)
 
 bool Hook_Install(void* target, void* detour, void** original)
 {
-    if (!target || !detour || !original) return false;
+    g_hookErr = 0;
+
+    if (!target || !detour || !original) { g_hookErr = 1; return false; }
 
     for (int i = 0; i < kMaxHooks; i++)
-        if (g_hooks[i].target == target) return false;
+        if (g_hooks[i].target == target) { g_hookErr = 2; return false; }
 
     uint8_t* t = (uint8_t*)target;
     uint8_t saved[32];
     memcpy(saved, t, sizeof(saved));
+    memcpy(g_hookBytes, saved, sizeof(g_hookBytes));
 
     int n = 0;
     while (n < kJmpLen) {
         int l = InsnLen(saved + n);
-        if (!l) return false;
+        if (!l) { g_hookErr = 3; return false; }
         n += l;
     }
 
     int slot = -1;
     for (int i = 0; i < kMaxHooks; i++)
         if (!g_hooks[i].target) { slot = i; break; }
-    if (slot < 0) return false;
+    if (slot < 0) { g_hookErr = 4; return false; }
 
     uint8_t* tramp = (uint8_t*)Hook_AllocExec(64);
-    if (!tramp) return false;
+    if (!tramp) { g_hookErr = 5; return false; }
 
     memcpy(tramp, saved, n);
     WriteAbsJmp(tramp + n, t + n);
@@ -154,6 +163,7 @@ bool Hook_Install(void* target, void* detour, void** original)
 
     if (sceKernelMprotect((void*)start, span, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
         *original = nullptr;
+        g_hookErr = 6;
         return false;
     }
 
