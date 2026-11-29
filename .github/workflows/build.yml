@@ -16,6 +16,9 @@ jobs:
       - name: Checkout menu repository
         uses: actions/checkout@v4
 
+      - name: Export version for artifact upload
+        run: echo "PROXY_VERSION=v0.01" >> "$GITHUB_ENV"
+
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -69,5 +72,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: menu-prx
-          path: menu.prx
+          path: proxy-${{ env.PROXY_VERSION }}-loaded.prx
           if-no-files-found: error
