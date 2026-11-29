@@ -13,12 +13,8 @@
 #define COL_OFF     0xFF9A4444u
 
 namespace Mods {
-    volatile bool health = false;
-    volatile bool ammo   = false;
-    volatile bool money  = false;
-    volatile bool speed  = false;
-    volatile bool noclip = false;
-    volatile bool debug  = true;
+    volatile bool crosshair = false;
+    volatile bool debug     = true;
 }
 
 static volatile bool g_open = false;
@@ -30,28 +26,15 @@ struct Item {
     void (*action)();
 };
 
-static void Act_Teleport()
-{
-}
-
-static void Act_Reload()
-{
-}
-
 static void Act_Close()
 {
     g_open = false;
 }
 
 static Item g_items[] = {
-    { "TEST OPTION 1", &Mods::health, nullptr },
-    { "TEST OPTION 2", &Mods::ammo, nullptr },
-    { "TEST OPTION 3", &Mods::money, nullptr },
-    { "TEST OPTION 4", &Mods::speed, nullptr },
-    { "TEST OPTION 5", &Mods::noclip, nullptr },
-    { "DEBUG OVERLAY", &Mods::debug, nullptr },
-    { "TEST ACTION", nullptr, Act_Reload },
-    { "CLOSE MENU", nullptr, Act_Close },
+    { "CROSSHAIR",     &Mods::crosshair, nullptr },
+    { "DEBUG OVERLAY", &Mods::debug,     nullptr },
+    { "CLOSE MENU",    nullptr,          Act_Close },
 };
 
 static const int kCount =
@@ -113,63 +96,29 @@ void Menu_Draw()
     Render_Rect(x, y, 2.0f, h, COL_BORDER);
     Render_Rect(x + w - 2.0f, y, 2.0f, h, COL_BORDER);
 
-    Render_Text(
-        x + 14.0f,
-        y + 12.0f,
-        "TEST MENU",
-        COL_BORDER,
-        2
-    );
-
-    Render_Text(
-        x + 14.0f,
-        y + 36.0f,
-        "BUILD 001",
-        COL_DIM,
-        1
-    );
+    Render_Text(x + 14.0f, y + 12.0f, "TEST MENU", COL_BORDER, 2);
+    Render_Text(x + 14.0f, y + 36.0f, "BUILD 001", COL_DIM, 1);
 
     float ry = y + 60.0f;
 
     for (int i = 0; i < kCount; i++) {
         if (i == sel) {
-            Render_Rect(
-                x + 6.0f,
-                ry - 4.0f,
-                w - 12.0f,
-                rowH - 2.0f,
-                COL_SEL
-            );
+            Render_Rect(x + 6.0f, ry - 4.0f, w - 12.0f, rowH - 2.0f, COL_SEL);
         }
 
-        Render_Text(
-            x + 14.0f,
-            ry,
-            g_items[i].label,
-            i == sel ? COL_TEXT : COL_DIM,
-            2
-        );
+        Render_Text(x + 14.0f, ry, g_items[i].label,
+                    i == sel ? COL_TEXT : COL_DIM, 2);
 
         if (g_items[i].flag != nullptr) {
             bool on = *g_items[i].flag;
 
-            Render_Text(
-                x + w - 60.0f,
-                ry,
-                on ? "ON" : "OFF",
-                on ? COL_ON : COL_OFF,
-                2
-            );
+            Render_Text(x + w - 60.0f, ry, on ? "ON" : "OFF",
+                        on ? COL_ON : COL_OFF, 2);
         }
 
         ry += rowH;
     }
 
-    Render_Text(
-        x + 14.0f,
-        y + h - 22.0f,
-        "X SELECT   O/OPTIONS CLOSE",
-        COL_DIM,
-        1
-    );
+    Render_Text(x + 14.0f, y + h - 22.0f,
+                "X SELECT   O/OPTIONS CLOSE", COL_DIM, 1);
 }
