@@ -8,20 +8,17 @@
 #include "pad.h"
 #include "render.h"
 #include "menu.h"
-
-// Accessors defined in render.cpp (safe to re-declare if render.h already has them).
-uint32_t Render_Width();
-uint32_t Render_Height();
+#include "mods.h"
 
 // Diagnostics defined in hook.cpp.
 extern int     g_hookErr;
 extern uint8_t g_hookBytes[8];
 
+static char* PutStr(char* p, const char* s);
+
 static int (*oSubmitFlip)(int, int, uint32_t, int64_t) = nullptr;
 static int (*oRegisterBuffers)(int, int, void* const*, int, const void*) = nullptr;
 
-// The pad hooks target the real implementation behind the public stubs.
-// Extra argument registers are forwarded unchanged.
 static int (*oPadReadState)(int, void*, uint64_t, uint64_t) = nullptr;
 static int (*oPadRead)(int, void*, uint64_t, uint64_t) = nullptr;
 
@@ -101,6 +98,21 @@ static int hkRegisterBuffers(
         uint32_t a[6];
         memcpy(a, attr, sizeof(a));
 
+        // One-time report of the buffer format/tiling. Linear (tile 0x1) is
+        // required for the menu to draw.
+        static volatile bool reported = false;
+        if (!reported) {
+            reported = true;
+            char b[80];
+            char* p = PutStr(b, "menu: fmt 0x");
+            const char* hx = "0123456789ABCDEF";
+            for (int s = 28; s >= 0; s -= 4) *p++ = hx[(a[0] >> s) & 15];
+            p = PutStr(p, " tile 0x");
+            for (int s = 28; s >= 0; s -= 4) *p++ = hx[(a[1] >> s) & 15];
+            *p = '\0';
+            Notify(b);
+        }
+
         Render_RegisterBuffers(
             startIndex, num, addresses,
             a[3], a[4], a[5], a[0], a[1]);
@@ -119,6 +131,8 @@ static int hkSubmitFlip(
         return 0;
 
     if (g_started) {
+        Mods_Tick();
+
         uint64_t now = NowUs();
 
         if (g_last != 0 && now > g_last) {
@@ -280,7 +294,7 @@ static int Initialize()
     char* p = buf;
 
     if (failed == 0) {
-        p = PutStr(p, "menu: 4/4 hooks OK, L3+R3 to open");
+        p = PutStr(p, "menu: 4/4 hooks OK, DOWN+X to open");
     } else {
         p = PutStr(p, "menu: ");
         p = PutInt(p, failed);
@@ -318,6 +332,7 @@ static void* InitThread(void*)
 static int Shutdown()
 {
     g_started = false;   // detours become pass-through
+    Mods_Shutdown();     // switch every effect off
     Menu_Reset();
     return 0;
 }

@@ -62,7 +62,6 @@ bool Render_Begin(int videoOutHandle, int bufferIndex)
 
 void Render_End() { g_cur = nullptr; }
 
-// Colors in this project are 0xAABBGGRR. Swap R and B for A8R8G8B8 buffers.
 static inline uint32_t SwapRB(uint32_t c)
 {
     return (c & 0xFF00FF00u) | ((c & 0xFFu) << 16) | ((c >> 16) & 0xFFu);
@@ -106,6 +105,32 @@ void Render_Rect(float fx, float fy, float fw, float fh, uint32_t abgr)
                 row[x] = swap ? SwapRB(o) : o;
             }
         }
+    }
+}
+
+// Scanline rounded rect (no anti-aliasing).
+void Render_RoundRect(float x, float y, float w, float h, float r, uint32_t abgr)
+{
+    if (!g_cur || w <= 0 || h <= 0) return;
+    float maxR = (w < h ? w : h) * 0.5f;
+    if (r > maxR) r = maxR;
+    if (r < 1.0f) { Render_Rect(x, y, w, h, abgr); return; }
+
+    int y0 = (int)y;
+    int y1 = (int)(y + h + 0.5f);
+    for (int row = y0; row < y1; row++) {
+        float cy = (float)row + 0.5f;
+        float d = 0.0f;
+        if (cy < y + r)            d = (y + r) - cy;
+        else if (cy > y + h - r)   d = cy - (y + h - r);
+
+        float inset = 0.0f;
+        if (d > 0.0f) {
+            float t = r * r - d * d;
+            if (t < 0.0f) t = 0.0f;
+            inset = r - __builtin_sqrtf(t);
+        }
+        Render_Rect(x + inset, (float)row, w - 2.0f * inset, 1.0f, abgr);
     }
 }
 
