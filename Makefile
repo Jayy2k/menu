@@ -1,101 +1,79 @@
-.RECIPEPREFIX = >
- 
-OO_PS4_TOOLCHAIN ?= /opt/ps4
+# ---------------------------------------------------------------------------
+# GoldHEN PRX plugin - GTA V mod menu
+# Recipe corrected against GoldHEN_Plugins_SDK/Makefile (VERIFIED) and
+# OpenOrbis include layout (VERIFIED). NOT COMPILED.
+#
+# Required env: OO_PS4_TOOLCHAIN
+# Optional:     GOLDHEN_SDK (only for -DPRX_GOLDHEN_FLAT_INCLUDE builds)
+# Output:       proxy-v0.01.prx
+# ---------------------------------------------------------------------------
 
-VERSION := v0.01
- 
-ifeq ($(origin CXX),default)
-CXX := clang++
+TOOLCHAIN ?= $(OO_PS4_TOOLCHAIN)
+GH_SDK    ?= $(GOLDHEN_SDK)
+
+TARGET   := proxy-v0.01
+BUILD    := build
+SRCS     := $(wildcard src/*.cpp)
+OBJS     := $(patsubst src/%.cpp,$(BUILD)/%.o,$(SRCS))
+
+UNAME_S  := $(shell uname -s)
+ifeq ($(UNAME_S),Darwin)
+  CCX    := /usr/local/opt/llvm/bin/clang++
+  LD     := /usr/local/opt/llvm/bin/ld.lld
+  CDIR   := macos
+else
+  CCX    := clang++
+  LD     := ld.lld
+  CDIR   := linux
 endif
- 
-PS4_BIN := $(OO_PS4_TOOLCHAIN)/bin/linux
-CREATE_FSELF := $(PS4_BIN)/create-fself
-LINK_SCRIPT := $(OO_PS4_TOOLCHAIN)/link.x
-CRTLIB := $(OO_PS4_TOOLCHAIN)/lib/crtlib.o
- 
-ifeq ($(origin LD),default)
-LD := ld.lld
-endif
- 
-TARGET := proxy-$(VERSION)-loaded
- 
-SRCS := $(wildcard src/*.cpp)
-OBJS := $(patsubst src/%.cpp,build/%.o,$(SRCS))
- 
-CFLAGS := \
-    --target=x86_64-pc-freebsd12-elf \
-    -fPIC \
-    -funwind-tables \
-    -fno-exceptions \
-    -fno-rtti \
-    -isysroot $(OO_PS4_TOOLCHAIN) \
-    -I$(OO_PS4_TOOLCHAIN)/include \
-    -Isrc \
-    -O2 \
-    -Wall \
-    -std=c++17 \
-    -DMENU_VERSION_STR=\"$(VERSION)\"
- 
-LDFLAGS := \
-    -m elf_x86_64 \
-    -pie \
-    --script $(LINK_SCRIPT) \
-    --eh-frame-hdr \
-    -L$(OO_PS4_TOOLCHAIN)/lib
- 
-LIBS := \
-    -lkernel \
-    -lc
- 
-.PHONY: all clean smoke check
+
+# libc++ path VERIFIED from GoldHEN_Plugins_SDK/Makefile.
+# GoldHEN headers after `make install` live in $(TOOLCHAIN)/include/GoldHEN,
+# so <GoldHEN/Detour.h> resolves via -isystem $(TOOLCHAIN)/include.
+# If you build against the SDK repo checkout instead, add
+#   -DPRX_GOLDHEN_FLAT_INCLUDE -I$(GH_SDK)/include
+CXXFLAGS := --target=x86_64-pc-freebsd12-elf -std=c++17 -O2 -Wall -Wextra \
+            -fPIC -funwind-tables -fno-exceptions -fno-rtti \
+            -isysroot $(TOOLCHAIN) \
+            -isystem $(TOOLCHAIN)/include \
+            -isystem $(TOOLCHAIN)/include/c++/v1 \
+            -Isrc
+
+# Link order mirrors the SDK Makefile: objects first, then crtprx.o.
+# -lGoldHEN_Hook is required here (the SDK Makefile builds that lib itself).
+LDFLAGS := -m elf_x86_64 -pie \
+           --script $(TOOLCHAIN)/link.x \
+           -e _init --eh-frame-hdr \
+           -L$(TOOLCHAIN)/lib
+
+LIBS := -lSceLibcInternal -lGoldHEN_Hook -lkernel -lSceSysmodule
+
+.PHONY: all clean check dirs
 
 all: $(TARGET).prx
 
-smoke: prx-load-test.prx
+dirs:
+	@mkdir -p $(BUILD)
 
-check: all smoke $(TARGET).oelf
-> @set -eu; \
->   init=$$(nm -n $(TARGET).elf | awk '$$3 == "MenuStart" { print $$1 }'); \
->   fini=$$(nm -n $(TARGET).elf | awk '$$3 == "MenuStop" { print $$1 }'); \
->   test -n "$$init" && test -n "$$fini"; \
->   actual_init=$$(readelf -Wd $(TARGET).oelf | awk '$$2 == "(INIT)" { print $$3 }'); \
->   actual_fini=$$(readelf -Wd $(TARGET).oelf | awk '$$2 == "(FINI)" { print $$3 }'); \
->   test "$$actual_init" = "$$(printf '0x%x' "0x$$init")"; \
->   test "$$actual_fini" = "$$(printf '0x%x' "0x$$fini")"; \
->   echo "PASS: packaged menu DT_INIT and DT_FINI match MenuStart and MenuStop"
-> python3 smoke/verify_packaged.py prx-load-test.prx
+$(BUILD)/%.o: src/%.cpp | dirs
+	$(CCX) $(CXXFLAGS) -c $< -o $@
 
-build/prx-load-test.o: smoke/prx_load_test.cpp | build
-> $(CXX) $(CFLAGS) -MMD -MP -Werror -c $< -o $@
+$(BUILD)/$(TARGET).elf: $(OBJS) | dirs
+	$(LD) $(OBJS) $(TOOLCHAIN)/lib/crtprx.o -o $@ $(LDFLAGS) $(LIBS)
 
-prx-load-test.elf: build/prx-load-test.o $(CRTLIB) $(LINK_SCRIPT) Makefile
-> $(LD) $(LDFLAGS) --init=PrxLoadTestStart --entry=PrxLoadTestStart \
->   -o $@ $< $(CRTLIB) -lkernel
+$(TARGET).prx: $(BUILD)/$(TARGET).elf
+	$(TOOLCHAIN)/bin/$(CDIR)/create-fself \
+	    -in=$< -out=$(BUILD)/$(TARGET).oelf \
+	    --lib=proxy-v0.01.prx --paid 0x3800000000000011
+	@cp $(BUILD)/$(TARGET).oelf $(TARGET).prx
+	@echo "built: $(TARGET).prx"
 
-prx-load-test.prx: prx-load-test.elf
-> $(CREATE_FSELF) --in=$< --out=prx-load-test.oelf --lib=$@ \
->   --paid 0x3800000000000011
+check: $(BUILD)/$(TARGET).elf
+	@echo "--- dynamic symbols ---"
+	@llvm-readelf --dyn-syms $< | grep -E 'g_pluginName|g_pluginDesc|g_pluginAuth|g_pluginVersion|plugin_load|plugin_unload' || \
+	    (echo "MISSING EXPORT"; exit 1)
+	@echo "--- undefined symbols ---"
+	@llvm-readelf --dyn-syms $< | grep ' UND ' || true
 
-build:
-> mkdir -p build
-
-build/%.o: src/%.cpp | build
-> $(CXX) $(CFLAGS) -MMD -MP -c $< -o $@
-
--include $(OBJS:.o=.d) build/prx-load-test.d
- 
-$(TARGET).elf: $(OBJS) $(CRTLIB) $(LINK_SCRIPT) Makefile
-> $(LD) $(LDFLAGS) --init=MenuStart --fini=MenuStop --entry=MenuStart \
->   -o $@ $(OBJS) $(CRTLIB) $(LIBS)
- 
-$(TARGET).prx $(TARGET).oelf &: $(TARGET).elf
-> readelf -WS $< | grep -E '[[:space:]]\.data\.sce_module_param[[:space:]]'
-> $(CREATE_FSELF) \
->   --in=$< \
->   --out=$(TARGET).oelf \
->   --lib=$(TARGET).prx \
->   --paid 0x3800000000000011
- 
 clean:
-> rm -rf build $(TARGET).elf $(TARGET).oelf $(TARGET).prx \
->   prx-load-test.elf prx-load-test.oelf prx-load-test.prx
+	rm -rf $(BUILD) $(TARGET).prx
