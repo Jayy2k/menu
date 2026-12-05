@@ -1,17 +1,12 @@
 # ---------------------------------------------------------------------------
-# GoldHEN PRX plugin - GTA V mod menu
-# Recipe corrected against GoldHEN_Plugins_SDK/Makefile (VERIFIED) and
-# OpenOrbis include layout (VERIFIED). NOT COMPILED.
-#
-# Required env: OO_PS4_TOOLCHAIN
-# Optional:     GOLDHEN_SDK (only for -DPRX_GOLDHEN_FLAT_INCLUDE builds)
-# Output:       proxy-v0.01.prx
+# GoldHEN PRX plugin - output: untitled.prx
+# NOT COMPILED. Recipe per GoldHEN_Plugins_SDK Makefile conventions.
+# Required env: OO_PS4_TOOLCHAIN   Optional: GOLDHEN_SDK
 # ---------------------------------------------------------------------------
-
 TOOLCHAIN ?= $(OO_PS4_TOOLCHAIN)
 GH_SDK    ?= $(GOLDHEN_SDK)
 
-TARGET   := proxy-v0.01
+TARGET   := untitled
 BUILD    := build
 SRCS     := $(wildcard src/*.cpp)
 OBJS     := $(patsubst src/%.cpp,$(BUILD)/%.o,$(SRCS))
@@ -27,11 +22,6 @@ else
   CDIR   := linux
 endif
 
-# libc++ path VERIFIED from GoldHEN_Plugins_SDK/Makefile.
-# GoldHEN headers after `make install` live in $(TOOLCHAIN)/include/GoldHEN,
-# so <GoldHEN/Detour.h> resolves via -isystem $(TOOLCHAIN)/include.
-# If you build against the SDK repo checkout instead, add
-#   -DPRX_GOLDHEN_FLAT_INCLUDE -I$(GH_SDK)/include
 CXXFLAGS := --target=x86_64-pc-freebsd12-elf -std=c++17 -O2 -Wall -Wextra \
             -fPIC -funwind-tables -fno-exceptions -fno-rtti \
             -isysroot $(TOOLCHAIN) \
@@ -39,8 +29,6 @@ CXXFLAGS := --target=x86_64-pc-freebsd12-elf -std=c++17 -O2 -Wall -Wextra \
             -isystem $(TOOLCHAIN)/include/c++/v1 \
             -Isrc
 
-# Link order mirrors the SDK Makefile: objects first, then crtprx.o.
-# -lGoldHEN_Hook is required here (the SDK Makefile builds that lib itself).
 LDFLAGS := -m elf_x86_64 -pie \
            --script $(TOOLCHAIN)/link.x \
            -e _init --eh-frame-hdr \
@@ -64,12 +52,12 @@ $(BUILD)/$(TARGET).elf: $(OBJS) | dirs
 $(TARGET).prx: $(BUILD)/$(TARGET).elf
 	$(TOOLCHAIN)/bin/$(CDIR)/create-fself \
 	    -in=$< -out=$(BUILD)/$(TARGET).oelf \
-	    --lib=proxy-v0.01.prx --paid 0x3800000000000011
+	    --lib=untitled.prx --paid 0x3800000000000011
 	@cp $(BUILD)/$(TARGET).oelf $(TARGET).prx
 	@echo "built: $(TARGET).prx"
 
 check: $(BUILD)/$(TARGET).elf
-	@echo "--- dynamic symbols ---"
+	@echo "--- required exports ---"
 	@llvm-readelf --dyn-syms $< | grep -E 'g_pluginName|g_pluginDesc|g_pluginAuth|g_pluginVersion|plugin_load|plugin_unload' || \
 	    (echo "MISSING EXPORT"; exit 1)
 	@echo "--- undefined symbols ---"
