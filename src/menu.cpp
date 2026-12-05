@@ -1,354 +1,421 @@
-// MENU LOGIC + DRAWING. Input arrives from pad.cpp via Menu_Input().
-// Sections: [A] node tree  [B] navigation state  [C] input logic  [D] drawing.
+// src/menu.cpp
+// NOT COMPILED.
+//
+// Nav model:
+//   Root level = category selector. Cross at root enters the category.
+//   Cross on a SUBMENU pushes a level. Circle pops. OPTIONS closes all.
+//   Every level scrolls independently (EnsureVisible) with wrap-around.
+//   Menu fades in/out over 150 ms (smoothstep-eased, whole-window alpha).
+//   Selected row slides between positions (exponential approach).
+#include "sysdefs.h"
 #include "menu.h"
-#include "mods.h"
+#include "menu_items.h"
 #include "render.h"
-#include "pad.h"
 #include "keyboard.h"
+#include "mods.h"
+#include "theme.h"
 
-#include <string.h>
+// --- colours -------------------------------------------------------------------
+static float g_ma = 1.0f;   // global alpha multiplier (fade)
+static inline uint32_t Fa(uint32_t c) {
+    uint32_t a = (uint32_t)(((c >> 24) & 0xFFu) * g_ma);
+    if (a > 255) a = 255;
+    return (a << 24) | (c & 0x00FFFFFFu);
+}
+#define COL_BG      Fa(THEME_BG)
+#define COL_SIDEBAR Fa(THEME_SIDEBAR)
+#define COL_HEADER  Fa(THEME_HEADER)
+#define COL_ACCENT  Fa(THEME_ACCENT)
+#define COL_ROW     Fa(THEME_ROW)
+#define COL_ROW_SEL Fa(THEME_ROW_SEL)
+#define COL_TEXT    Fa(THEME_TEXT)
+#define COL_DIM     Fa(THEME_DIM)
+#define COL_TOAST   Fa(THEME_TOAST)
 
-// ---------------------------------------------------------------------------
-// [A] NODE TREE -- EDIT THIS PART TO ADD CONTENT
-// ---------------------------------------------------------------------------
-enum NodeType { NT_SUBMENU, NT_TOGGLE, NT_ACTION, NT_TEXT };
-
-struct Node {
-    NodeType       type;
-    const char*    label;
-    volatile bool* flag;                    // NT_TOGGLE: variable to flip
-    void         (*onToggle)(bool);         // NT_TOGGLE: optional callback
-    void         (*onAction)();             // NT_ACTION: callback
-    void         (*onText)(const char*);    // NT_TEXT: gets keyboard result
-    Node*          children;                // NT_SUBMENU
-    int            count;
-    float          anim;                    // switch animation 0..1 (leave 0)
+// --- geometry -------------------------------------------------------------------
+struct Geo {
+    float winW, winH, winX, winY, sideW, headH, rowH, gap, pad, scale;
 };
+static void Geo_Calc(Geo& g) {
+    float sh = (float)Render_Height();
+    if (sh < 240.0f) sh = 720.0f;
+    float s = sh / 1080.0f;
+    g.scale = s;
+    g.winW  = THEME_WIN_W * s;
+    g.winH  = THEME_WIN_H * s;
+    g.winX  = (float)Render_Width() - g.winW - THEME_MARGIN * s;
+    g.winY  = THEME_MARGIN * s;
+    g.sideW = THEME_SIDE_W * s;
+    g.headH = THEME_HEAD_H * s;
+    g.rowH  = THEME_ROW_H * s;
+    g.gap   = THEME_GAP * s;
+    g.pad   = THEME_PAD * s;
+}
 
-// Item macros, used inside any `static Node name[] = { ... };`
-//   SUBMENU("Label", otherArray)          opens otherArray (nest freely)
-//   TOGGLE ("Label", &Mods::flag, cb)     switch; cb is void(bool) or nullptr
-//   ACTION ("Label", fn)                  fn is void()
-//   TEXTIN ("Label", fn)                  opens keyboard; fn(const char*)
-#define SUBMENU(label, arr) { NT_SUBMENU, label, nullptr, nullptr, nullptr, nullptr, arr, (int)(sizeof(arr)/sizeof(arr[0])), 0.0f }
-#define TOGGLE(label, flag, cb) { NT_TOGGLE, label, flag, cb, nullptr, nullptr, nullptr, 0, 0.0f }
-#define ACTION(label, fn)  { NT_ACTION, label, nullptr, nullptr, fn, nullptr, nullptr, 0, 0.0f }
-#define TEXTIN(label, fn)  { NT_TEXT, label, nullptr, nullptr, nullptr, fn, nullptr, 0, 0.0f }
+// --- open state + fade ------------------------------------------------------------
+static int32_t  g_open = 0;
+static uint64_t g_fadeStartUs = 0;
+static bool     g_fadeDir = false;      // false = out, true = in
+static float    g_alpha = 0.0f;
 
-enum Icon { ICON_PLAYER, ICON_SETTINGS };
+#define MENU_FADE_US 150000ull
 
-struct Category {
-    const char* name;
-    Icon        icon;
-    Node*       items;
+bool Menu_IsOpen() { return __atomic_load_n(&g_open, __ATOMIC_ACQUIRE) != 0; }
+
+void Menu_Toggle() {
+    int32_t o = g_open;
+    __atomic_store_n(&g_open, o ? 0 : 1, __ATOMIC_RELEASE);
+    g_fadeDir     = !o;
+    g_fadeStartUs = sceKernelGetProcessTime();
+    if (o) PadMarkClosedFrame();
+}
+void PadMarkClosedFrame();   // defined in pad.cpp
+
+static void FadeTick() {
+    uint64_t el = sceKernelGetProcessTime() - g_fadeStartUs;
+    float t = (float)el / (float)MENU_FADE_US;
+    if (t > 1.0f) t = 1.0f;
+
+    g_alpha = g_fadeDir ? t : (1.0f - t);
+    // smoothstep ease
+    g_alpha = g_alpha * g_alpha * (3.0f - 2.0f * g_alpha);
+}
+
+// --- nav state (pad thread only) -----------------------------------------------------
+#define MAX_DEPTH 8
+
+struct Level {
+    const Node* items;
     int         count;
+    int         sel;
+    int         scroll;
+    const char* title;
 };
 
-// ---- Wrapper actions (replace with real ones) ------------------------------
-static void Anim_Dance()      { Mods_PlayAnim("dance"); }
-static void Anim_Sit()        { Mods_PlayAnim("sit"); }
-static void Scen_Smoke()      { Mods_PlayScenario("smoke"); }
-static void Scen_Musician()   { Mods_PlayScenario("musician"); }
-static void Model_PresetA()   { Mods_SetModel("preset_a"); }
+static Level   g_stack[MAX_DEPTH];
+static int     g_depth = 0;
+static int     g_cat   = 0;
+static uint64_t g_lastNavUs = 0;
 
-// ---- Submenus: DEFINE DEEPEST FIRST, parents reference them ----------------
-static Node g_modelPresets[] = {
-    ACTION("Preset A", Model_PresetA),
-};
+// Root-level selection/scroll persist across submenu travel.
+static int g_rootSel    = 0;
+static int g_rootScroll = 0;
 
-static Node g_modelMenu[] = {
-    TEXTIN ("Enter Model Name", Mods_SetModel),
-    SUBMENU("Presets", g_modelPresets),            // nested submenu example
-};
+static const Node* RootItems() { return g_categories[g_cat].items; }
+static int         RootCount() { return g_categories[g_cat].count; }
+static const char* RootTitle() { return g_categories[g_cat].name; }
 
-static Node g_animMenu[] = {
-    ACTION("Dance", Anim_Dance),
-    ACTION("Sit",   Anim_Sit),
-};
+// --- toast ------------------------------------------------------------------------------
+static char     g_toast[48];
+static uint64_t g_toastUntil = 0;
 
-static Node g_scenMenu[] = {
-    ACTION("Smoke",    Scen_Smoke),
-    ACTION("Musician", Scen_Musician),
-};
+void Menu_Toast(const char* msg) {
+    size_t i = 0;
+    if (msg) while (msg[i] && i < sizeof(g_toast) - 1) { g_toast[i] = msg[i]; ++i; }
+    g_toast[i] = 0;
+    g_toastUntil = sceKernelGetProcessTime() + 2000000ull;
+}
 
-// ---- Category: PLAYER ------------------------------------------------------
-static Node g_playerItems[] = {
-    SUBMENU("Model Changer", g_modelMenu),
-    SUBMENU("Animations",    g_animMenu),
-    SUBMENU("Scenarios",     g_scenMenu),
-    TOGGLE ("Godmode",       &Mods::godmode,     Mods_OnGodmode),
-    TOGGLE ("Ragdoll",       &Mods::ragdoll,     Mods_OnRagdoll),
-    TOGGLE ("Invisibility",  &Mods::invisible,   Mods_OnInvisible),
-    TOGGLE ("Super Jump",    &Mods::superJump,   Mods_OnSuperJump),
-    TOGGLE ("Never Wanted",  &Mods::neverWanted, Mods_OnNeverWanted),
-};
-
-// ---- Category: SETTINGS ----------------------------------------------------
-static Node g_settingsItems[] = {
-    TOGGLE("Crosshair",     &Mods::crosshair, nullptr),
-    TOGGLE("Debug Overlay", &Mods::debug,     nullptr),
-};
-
-// ---- Sidebar categories. ADD A MAIN CATEGORY BY ADDING A LINE HERE ---------
-#define CAT(name, icon, arr) { name, icon, arr, (int)(sizeof(arr)/sizeof(arr[0])) }
-static Category g_cats[] = {
-    CAT("PLAYER",   ICON_PLAYER,   g_playerItems),
-    CAT("SETTINGS", ICON_SETTINGS, g_settingsItems),
-};
-static const int kCatCount = (int)(sizeof(g_cats)/sizeof(g_cats[0]));
-
-// ---------------------------------------------------------------------------
-// [B] NAVIGATION STATE
-// ---------------------------------------------------------------------------
-static const int kMaxDepth = 8;
-
-static volatile bool g_open = false;
-static int   g_cat   = 0;
-static int   g_depth = 0;              // 0 = category root
-static Node* g_list [kMaxDepth];
-static int   g_cnt  [kMaxDepth];
-static int   g_sel  [kMaxDepth];
-static int   g_scrl [kMaxDepth];
-static const char* g_title[kMaxDepth];
-static int   g_toast = 0;
-
-static void LoadCategory(int c)
-{
-    g_cat = c;
+// --- reset ---------------------------------------------------------------------------------
+void Menu_Reset() {
+    __atomic_store_n(&g_open, 0, __ATOMIC_RELEASE);
     g_depth = 0;
-    g_list[0]  = g_cats[c].items;
-    g_cnt[0]   = g_cats[c].count;
-    g_sel[0]   = 0;
-    g_scrl[0]  = 0;
-    g_title[0] = g_cats[c].name;
+    g_cat   = 0;
+    g_rootSel = 0;
+    g_rootScroll = 0;
+    g_toastUntil = 0;
+    g_selInit = false;
 }
 
-void Menu_Toggle()
-{
-    g_open = !g_open;
-    if (g_open && !g_list[0]) LoadCategory(g_cat);
-}
+// --- selection slide (flip thread) ------------------------------------------------------------
+static float g_selY    = 0.0f;
+static bool  g_selInit = false;
 
-bool Menu_IsOpen() { return g_open; }
+static void SelSnapReset() { g_selInit = false; }
 
-void Menu_Reset()
-{
-    g_open = false;
-    LoadCategory(0);
-}
-
-// ---------------------------------------------------------------------------
-// [C] INPUT LOGIC
-// ---------------------------------------------------------------------------
-static void Push(Node* n)
-{
-    if (g_depth + 1 >= kMaxDepth) return;
-    g_depth++;
-    g_list[g_depth]  = n->children;
-    g_cnt[g_depth]   = n->count;
-    g_sel[g_depth]   = 0;
-    g_scrl[g_depth]  = 0;
-    g_title[g_depth] = n->label;
-}
-
-static void Activate(Node& n)
-{
+// --- activation ---------------------------------------------------------------------------------
+static void Activate(Node& n) {
     switch (n.type) {
-    case NT_SUBMENU: Push(&n); break;
-    case NT_TOGGLE:
+    case NODE_TOGGLE: {
         if (n.flag) {
-            *n.flag = !*n.flag;
-            if (n.onToggle) n.onToggle(*n.flag);
+            bool v = !*n.flag;
+            *n.flag = v;
+            if (n.onToggle) n.onToggle(v);
+            Menu_Toast(v ? "ENABLED - STUB" : "DISABLED - STUB");
         }
         break;
-    case NT_ACTION:
+    }
+    case NODE_ACTION:
         if (n.onAction) n.onAction();
         break;
-    case NT_TEXT:
-        if (!Keyboard_Open(n.label, "", n.onText))
-            g_toast = 180;
+    case NODE_SUBMENU:
+        if (g_depth < MAX_DEPTH - 1 && n.count > 0 && n.children) {
+            Level& L = g_stack[++g_depth];
+            L.items  = n.children;
+            L.count  = n.count;
+            L.sel    = 0;
+            L.scroll = 0;
+            L.title  = n.label;
+            SelSnapReset();     // level change = teleport, no slide across
+        }
+        break;
+    case NODE_TEXT:
+    default:
         break;
     }
 }
 
-void Menu_Input(uint32_t pressed)
-{
+static int& CurSelRef()    { return (g_depth == 0) ? g_rootSel    : g_stack[g_depth].sel; }
+static int& CurScrollRef() { return (g_depth == 0) ? g_rootScroll : g_stack[g_depth].scroll; }
+
+// --- input (pad thread) ---------------------------------------------------------------------------
+void Menu_Input(uint32_t pressed) {
     if (Keyboard_IsOpen()) return;
+    if (!Menu_IsOpen()) return;
 
-    int d = g_depth;
-    int cnt = g_cnt[d];
+    uint64_t now = sceKernelGetProcessTime();
 
-    if (cnt > 0) {
-        if (pressed & PAD_BTN_UP)   g_sel[d] = (g_sel[d] + cnt - 1) % cnt;
-        if (pressed & PAD_BTN_DOWN) g_sel[d] = (g_sel[d] + 1) % cnt;
+    if (pressed & PRX_PAD_OPTIONS) { Menu_Toggle(); return; }
+
+    if (pressed & PRX_PAD_CIRCLE) {
+        if (g_depth > 0) { --g_depth; SelSnapReset(); }
+        else Menu_Toggle();
+        return;
     }
 
-    if (d == 0) {
-        if (pressed & PAD_BTN_LEFT)  LoadCategory((g_cat + kCatCount - 1) % kCatCount);
-        if (pressed & PAD_BTN_RIGHT) LoadCategory((g_cat + 1) % kCatCount);
+    if (pressed & PRX_PAD_CROSS) {
+        const Node* items;
+        int count;
+        if (g_depth == 0) { items = RootItems(); count = RootCount(); }
+        else { items = g_stack[g_depth].items; count = g_stack[g_depth].count; }
+
+        if (count > 0 && items)
+            Activate(const_cast<Node&>(items[CurSelRef()]));
+        return;
     }
 
-    if ((pressed & PAD_BTN_CROSS) && cnt > 0)
-        Activate(g_list[d][g_sel[d]]);
+    bool nav = false;
+    int  dir = 0;
+    if (pressed & PRX_PAD_UP)   { dir = -1; nav = true; }
+    if (pressed & PRX_PAD_DOWN) { dir = +1; nav = true; }
 
-    if (pressed & PAD_BTN_CIRCLE) {
-        if (g_depth > 0) g_depth--;
-        else g_open = false;
-    }
-    if (pressed & PAD_BTN_OPTIONS)
-        g_open = false;
-}
+    if (nav) {
+        if (now - g_lastNavUs < 40000) return;   // 25 Hz cap
+        g_lastNavUs = now;
 
-// ---------------------------------------------------------------------------
-// [D] DRAWING (colors are ABGR: 0xAABBGGRR)
-// ---------------------------------------------------------------------------
-#define COL_WINDOW   0xF00C0A0Bu
-#define COL_SIDEBAR  0xF0100C0Eu
-#define COL_PILL     0xFF20181Au
-#define COL_PILL_SEL 0xFF4A2A3Cu
-#define COL_ACCENT   0xFFFF508Au   // purple (RGB 138,80,255)
-#define COL_TEXT     0xFFF2F0F0u
-#define COL_DIM      0xFFA59696u
-#define COL_SW_OFF   0xFF3A2E30u
-#define COL_KNOB     0xFFFFFFFFu
+        int count = (g_depth == 0) ? RootCount() : g_stack[g_depth].count;
+        if (count <= 0) return;
 
-static void DrawIcon(Icon ic, float cx, float cy, float s, uint32_t col, uint32_t bg)
-{
-    switch (ic) {
-    case ICON_PLAYER:
-        Render_RoundRect(cx - s*0.17f, cy - s*0.40f, s*0.34f, s*0.34f, s*0.17f, col);
-        Render_RoundRect(cx - s*0.32f, cy - s*0.00f, s*0.64f, s*0.40f, s*0.18f, col);
-        break;
-    case ICON_SETTINGS:
-        Render_RoundRect(cx - s*0.30f, cy - s*0.30f, s*0.60f, s*0.60f, s*0.30f, col);
-        Render_RoundRect(cx - s*0.13f, cy - s*0.13f, s*0.26f, s*0.26f, s*0.13f, bg);
-        Render_Rect(cx - s*0.05f, cy - s*0.42f, s*0.10f, s*0.14f, col);
-        Render_Rect(cx - s*0.05f, cy + s*0.28f, s*0.10f, s*0.14f, col);
-        Render_Rect(cx - s*0.42f, cy - s*0.05f, s*0.14f, s*0.10f, col);
-        Render_Rect(cx + s*0.28f, cy - s*0.05f, s*0.14f, s*0.10f, col);
-        break;
+        int& sel = CurSelRef();
+        sel += dir;
+        if (sel < 0) sel = count - 1;            // wrap top -> bottom
+        if (sel >= count) sel = 0;               // wrap bottom -> top
     }
 }
 
-static uint32_t Lerp(uint32_t a, uint32_t b, float t)
-{
-    uint32_t r = 0;
-    for (int sh = 0; sh < 32; sh += 8) {
-        float ca = (float)((a >> sh) & 0xFF), cb = (float)((b >> sh) & 0xFF);
-        r |= ((uint32_t)(ca + (cb - ca) * t) & 0xFF) << sh;
-    }
-    return r;
+// --- drawing ----------------------------------------------------------------------------------------
+static inline int VisibleRows(const Geo& g) {
+    int v = (int)((g.winH - g.headH - g.pad * 2.0f) / (g.rowH + g.gap));
+    return v < 1 ? 1 : v;
 }
 
-static void DrawSwitch(float x, float y, float w, float h, float t)
-{
-    Render_RoundRect(x, y, w, h, h * 0.5f, Lerp(COL_SW_OFF, COL_ACCENT, t));
-    float k = h - 6.0f;
-    Render_RoundRect(x + 3.0f + (w - k - 6.0f) * t, y + 3.0f, k, k, k * 0.5f, COL_KNOB);
+// Clamp scroll so sel is visible and scroll never overshoots. Every level, every draw.
+static void EnsureVisible(int count, int sel, int& scroll, int visible) {
+    if (sel < scroll) scroll = sel;
+    if (sel >= scroll + visible) scroll = sel - visible + 1;
+    int maxScroll = count - visible;
+    if (maxScroll < 0) maxScroll = 0;
+    if (scroll > maxScroll) scroll = maxScroll;
+    if (scroll < 0) scroll = 0;
 }
 
-void Menu_Draw()
-{
-    Keyboard_Poll();
+static float AnimStep(float& v, float target, float rate) {
+    if (v < target) { v += rate; if (v > target) v = target; }
+    else            { v -= rate; if (v < target) v = target; }
+    return v;
+}
 
-    const float sw = (float)Render_Width();
-    const float sh = (float)Render_Height();
-    float S = sh / 1080.0f;
-    if (S < 0.5f) S = 0.5f;
-    float px = (float)(int)(2.0f * S + 0.5f);
-    if (px < 1.0f) px = 1.0f;
-    const float textH = 7.0f * px;
+static void DrawRows(const Geo& g, const Node* items, int count,
+                     int& sel, int& scroll) {
+    float x = g.winX + g.sideW + g.pad;
+    float w = g.winW - g.sideW - g.pad * 2.0f;
+    float y = g.winY + g.headH + g.pad;
 
-    const float W = 980.0f * S, H = 640.0f * S;
-    const float X = (sw - W) * 0.5f, Y = (sh - H) * 0.5f;
-    const float sideW = 76.0f * S, headH = 60.0f * S;
+    int visible = VisibleRows(g);
+    EnsureVisible(count, sel, scroll, visible);
 
-    Render_RoundRect(X, Y, W, H, 14.0f * S, COL_WINDOW);
-    Render_RoundRect(X, Y, sideW, H, 14.0f * S, COL_SIDEBAR);
-    Render_Rect(X + sideW - 2.0f, Y + 12.0f * S, 2.0f, H - 24.0f * S, 0xFF2A1E22u);
-    Render_Rect(X + sideW, Y + headH, W - sideW - 14.0f * S, 2.0f, COL_ACCENT);
+    float fs = THEME_FONT_ROW * g.scale;
+    if (fs < 8.0f) fs = 8.0f;
 
-    {
-        const char* t = "MENU";   // rename to taste
-        float tw = Render_TextWidth(t, px * 1.5f);
-        Render_Text(X + sideW + (W - sideW - tw) * 0.5f, Y + (headH - 7.0f * px * 1.5f) * 0.5f,
-                    t, COL_TEXT, px * 1.5f);
+    // locate the selected row's target Y for the slide animation
+    float selTargetY = y;
+    for (int i = 0; i < visible; ++i) {
+        int idx = scroll + i;
+        if (idx >= count) break;
+        if (idx == sel) { selTargetY = y + i * (g.rowH + g.gap); break; }
     }
+    if (!g_selInit) { g_selY = selTargetY; g_selInit = true; }
+    float step = (selTargetY - g_selY) * 0.35f;          // exponential approach
+    if (step >  g.rowH) step =  g.rowH;                  // clamp teleports/wrap
+    if (step < -g.rowH) step = -g.rowH;
+    g_selY += step;
 
-    for (int i = 0; i < kCatCount; i++) {
-        float bx = X + 10.0f * S, by = Y + 18.0f * S + i * 64.0f * S;
-        float bs = 56.0f * S;
-        bool active = (i == g_cat);
-        if (active) {
-            Render_RoundRect(bx, by, bs, bs, 12.0f * S, COL_PILL_SEL);
-            Render_RoundRect(X + 2.0f, by + 10.0f * S, 4.0f * S, bs - 20.0f * S, 2.0f * S, COL_ACCENT);
+    for (int i = 0; i < visible; ++i) {
+        int idx = scroll + i;
+        if (idx >= count) break;
+
+        const Node& n = items[idx];
+        bool selRow = (idx == sel);
+
+        float ry = y + i * (g.rowH + g.gap);
+
+        if (selRow) {
+            // sliding highlight bar (feature 3)
+            Render_RoundRect(x, g_selY, w, g.rowH, THEME_RADIUS_ROW * g.scale,
+                             COL_ROW_SEL);
+            Render_Rect(x, g_selY + 6.0f * g.scale, 3.0f * g.scale,
+                        g.rowH - 12.0f * g.scale, COL_ACCENT);
+        } else if (n.type != NODE_TEXT) {
+            Render_RoundRect(x, ry, w, g.rowH, THEME_RADIUS_ROW * g.scale,
+                             COL_ROW);
         }
-        DrawIcon(g_cats[i].icon, bx + bs * 0.5f, by + bs * 0.5f, 30.0f * S,
-                 active ? COL_ACCENT : COL_DIM, active ? COL_PILL_SEL : COL_SIDEBAR);
-    }
 
-    {
-        float bx = X + sideW + 24.0f * S, by = Y + headH + 14.0f * S;
-        for (int i = 0; i <= g_depth; i++) {
-            const char* t = g_title[i];
-            Render_Text(bx, by, t, i == g_depth ? COL_TEXT : COL_DIM, px);
-            bx += Render_TextWidth(t, px);
-            if (i < g_depth) { Render_Text(bx, by, " > ", COL_ACCENT, px); bx += Render_TextWidth(" > ", px); }
-        }
-    }
+        float ty = ry + (g.rowH - fs * 7.0f) * 0.5f;
+        Render_Text(x + g.pad, ty, n.label,
+                    selRow ? COL_TEXT : COL_DIM, fs);
 
-    const float rowH = 46.0f * S, gap = 8.0f * S;
-    const float listX = X + sideW + 24.0f * S;
-    const float listW = W - sideW - 24.0f * S - 28.0f * S;
-    const float listY = Y + headH + 14.0f * S + textH + 16.0f * S;
-    const float footH = 34.0f * S;
-    int visible = (int)((Y + H - footH - listY) / (rowH + gap));
-    if (visible < 1) visible = 1;
-
-    int d = g_depth, cnt = g_cnt[d], sel = g_sel[d];
-    if (sel < g_scrl[d]) g_scrl[d] = sel;
-    if (sel >= g_scrl[d] + visible) g_scrl[d] = sel - visible + 1;
-    int first = g_scrl[d];
-
-    for (int i = 0; i < visible && first + i < cnt; i++) {
-        Node& n = g_list[d][first + i];
-        float ry = listY + i * (rowH + gap);
-        bool isSel = (first + i == sel);
-
-        Render_RoundRect(listX, ry, listW, rowH, rowH * 0.5f, isSel ? COL_PILL_SEL : COL_PILL);
-        if (isSel)
-            Render_RoundRect(listX + 10.0f * S, ry + rowH * 0.25f, 4.0f * S, rowH * 0.5f, 2.0f * S, COL_ACCENT);
-
-        Render_Text(listX + 28.0f * S, ry + (rowH - textH) * 0.5f, n.label,
-                    isSel ? COL_TEXT : COL_DIM, px);
-
-        float rx = listX + listW - 24.0f * S;
-        if (n.type == NT_TOGGLE && n.flag) {
-            float target = *n.flag ? 1.0f : 0.0f;
-            n.anim += (target - n.anim) * 0.3f;
-            float swW = 54.0f * S, swH = 26.0f * S;
-            DrawSwitch(rx - swW, ry + (rowH - swH) * 0.5f, swW, swH, n.anim);
-        } else if (n.type == NT_SUBMENU) {
-            Render_Text(rx - Render_TextWidth(">", px), ry + (rowH - textH) * 0.5f, ">", COL_ACCENT, px);
-        } else if (n.type == NT_TEXT) {
-            Render_Text(rx - Render_TextWidth("...", px), ry + (rowH - textH) * 0.5f, "...", COL_ACCENT, px);
+        float wx = x + w - g.pad - 40.0f * g.scale;
+        if (n.type == NODE_TOGGLE) {
+            bool on = n.flag && *n.flag;
+            AnimStep(const_cast<float&>(n.anim), on ? 1.0f : 0.0f, 0.15f);
+            float tw = 40.0f * g.scale, th = 18.0f * g.scale;
+            float tx = x + w - g.pad - tw;
+            float tyy = ry + (g.rowH - th) * 0.5f;
+            Render_RoundRect(tx, tyy, tw, th, THEME_RADIUS_CTRL * g.scale,
+                             on ? COL_ACCENT : COL_DIM);
+            float kx = tx + 3.0f * g.scale +
+                       n.anim * (tw - 6.0f * g.scale - th);
+            Render_RoundRect(kx, tyy + 2.0f * g.scale, th - 4.0f * g.scale,
+                             th - 4.0f * g.scale,
+                             (th - 4.0f * g.scale) * 0.5f, COL_TEXT);
+        } else if (n.type == NODE_SUBMENU) {
+            Render_Text(wx, ty, ">", COL_ACCENT, fs);
         }
     }
 
-    if (cnt > visible) {
-        float trackH = visible * (rowH + gap) - gap;
-        float thumbH = trackH * visible / cnt;
-        float thumbY = listY + (trackH - thumbH) * first / (cnt - visible);
-        Render_RoundRect(X + W - 16.0f * S, thumbY, 4.0f * S, thumbH, 2.0f * S, COL_ACCENT);
+    // scrollbar whenever the list overflows - any level (feature 6)
+    if (count > visible) {
+        float sbX = x + w + 4.0f * g.scale;
+        float sbH = g.winH - g.headH - g.pad * 2.0f;
+        float thumb = sbH * (float)visible / (float)count;
+        float tpos  = sbH * (float)scroll / (float)count;
+        Render_Rect(sbX, g.winY + g.headH + g.pad + tpos,
+                    3.0f * g.scale, thumb, COL_ACCENT);
     }
+}
 
-    float fy = Y + H - footH + (footH - textH) * 0.5f;
-    if (g_toast > 0) {
-        g_toast--;
-        Render_Text(X + sideW + 24.0f * S, fy, "KEYBOARD UNAVAILABLE", COL_ACCENT, px);
+// Breadcrumb: CAT > LEVEL2 > LEVEL3 (feature 5)
+static void DrawHeader(const Geo& g) {
+    float fs = THEME_FONT_HEADER * g.scale;
+    if (fs < 8.0f) fs = 8.0f;
+    float x = g.winX + g.sideW + g.pad;
+    float y = g.winY + (g.headH - fs * 7.0f) * 0.5f;
+
+    Render_Text(x, y, RootTitle(), COL_ACCENT, fs);
+    float bx = x + Render_TextWidth(RootTitle(), fs) + 10.0f * g.scale;
+    for (int d = 1; d <= g_depth; ++d) {
+        Render_Text(bx, y, ">", COL_DIM, fs);
+        bx += Render_TextWidth(">", fs) + 6.0f * g.scale;
+        const char* t = g_stack[d].title ? g_stack[d].title : "?";
+        Render_Text(bx, y, t, COL_ACCENT, fs);
+        bx += Render_TextWidth(t, fs) + 10.0f * g.scale;
+    }
+}
+
+static void DrawSidebar(const Geo& g) {
+    Render_RoundRect(g.winX, g.winY, g.sideW, g.winH,
+                     THEME_RADIUS_WIN * g.scale, COL_SIDEBAR);
+    float fs = THEME_FONT_ICON * g.scale;
+    if (fs < 10.0f) fs = 10.0f;
+    for (int i = 0; i < g_categoryCount; ++i) {
+        float cy = g.winY + g.headH * 0.5f + i * g.headH;
+        bool selCat = (i == g_cat && g_depth == 0);
+        if (selCat)
+            Render_RoundRect(g.winX + 6.0f * g.scale, cy - g.headH * 0.35f,
+                             g.sideW - 12.0f * g.scale, g.headH * 0.7f,
+                             8.0f * g.scale, COL_ROW_SEL);
+        float tw = Render_TextWidth(g_categories[i].icon, fs);
+        Render_Text(g.winX + (g.sideW - tw) * 0.5f,
+                    cy - fs * 3.5f, g_categories[i].icon,
+                    selCat ? COL_ACCENT : COL_DIM, fs);
+    }
+}
+
+static void DrawFooter(const Geo& g) {
+    float fs = THEME_FONT_FOOTER * g.scale;
+    if (fs < 8.0f) fs = 8.0f;
+    float y = g.winY + g.winH - fs * 7.0f - 8.0f * g.scale;
+    Render_Text(g.winX + g.sideW + g.pad, y,
+                "CROSS SELECT   CIRCLE BACK   OPTIONS CLOSE", COL_DIM, fs);
+
+    if (Mods::debug) {
+        static uint64_t s_acc = 0, s_last = 0;
+        static uint32_t s_n = 0;
+        static char buf[40] = "...";
+        uint64_t now = sceKernelGetProcessTime();
+        if (s_last) s_acc += now - s_last;
+        s_last = now;
+        if (++s_n >= 30 && s_acc) {
+            uint32_t fps = (uint32_t)((uint64_t)s_n * 1000000ull / (s_acc / s_n));
+            size_t k = 0;
+            buf[k++]='F'; buf[k++]='P'; buf[k++]='S'; buf[k++]=' ';
+            if (fps > 999) fps = 999;
+            char d[4]; int dn = 0;
+            if (fps == 0) d[dn++] = '0';
+            while (fps) { d[dn++] = (char)('0' + fps % 10); fps /= 10; }
+            while (dn) buf[k++] = d[--dn];
+            buf[k++]=' '; buf[k++]='S'; buf[k++]=' ';
+            uint32_t sc = (uint32_t)(g.scale * 100.0f);
+            buf[k++]=(char)('0'+(sc/100)%10); buf[k++]='.';
+            buf[k++]=(char)('0'+(sc/10)%10); buf[k++]=(char)('0'+sc%10);
+            buf[k]=0;
+            s_n = 0; s_acc = 0;
+        }
+        Render_Text(g.winX + g.sideW + g.pad, y - fs * 9.0f, buf, COL_DIM, fs);
+    }
+}
+
+void Menu_Draw() {
+    FadeTick();
+    if (g_alpha <= 0.0f) return;            // fully faded - draw nothing
+    if (!Menu_IsOpen() && g_alpha <= 0.0f) return;
+    g_ma = g_alpha;
+
+    Geo g;
+    Geo_Calc(g);
+
+    Render_RoundRect(g.winX, g.winY, g.winW, g.winH,
+                     THEME_RADIUS_WIN * g.scale, COL_BG);
+    DrawSidebar(g);
+    Render_Rect(g.winX + g.sideW, g.winY, g.winW - g.sideW, g.headH, COL_HEADER);
+    DrawHeader(g);
+
+    if (g_depth == 0) {
+        DrawRows(g, RootItems(), RootCount(), g_rootSel, g_rootScroll);
     } else {
-        Render_Text(X + sideW + 24.0f * S, fy,
-                    d == 0 ? "X SELECT   O CLOSE   </> CATEGORY" : "X SELECT   O BACK",
-                    COL_DIM, px);
+        DrawRows(g, g_stack[g_depth].items, g_stack[g_depth].count,
+                 g_stack[g_depth].sel, g_stack[g_depth].scroll);
+    }
+
+    DrawFooter(g);
+
+    if (g_toast[0] && sceKernelGetProcessTime() < g_toastUntil) {
+        float fs = 13.0f * g.scale;
+        if (fs < 8.0f) fs = 8.0f;
+        float tw = Render_TextWidth(g_toast, fs) + g.pad * 2.0f;
+        float tx = g.winX + g.winW - tw;
+        float ty = g.winY + g.winH + 10.0f * g.scale;
+        Render_RoundRect(tx, ty, tw, fs * 7.0f + g.pad, 8.0f * g.scale, COL_TOAST);
+        Render_Text(tx + g.pad, ty + g.pad * 0.5f, g_toast, COL_TEXT, fs);
     }
 }
